@@ -50,6 +50,24 @@ the host application. Origin: split out with its full history from DigitalerUnte
 - `pixels.capped_dpi` / `capped_dpi_for_size` clamp the render DPI so a page stays within `MAX_RENDER_PIXELS` (64 MP) **and** within `MAX_SIDE_PIXELS` (65 000 px per side: JPEG cannot encode more, PNG could; the cap is for the compression path
   and silently lowers the DPI of a very long page).
 
+## Public API
+
+`from belegtool_compress import ...` (everything below is in `__all__`; the library requires Python >= 3.12):
+
+| Name | What |
+|---|---|
+| `compress_all_methods(pdf_bytes, dpi, config, cancel, strict)` | all methods -> `CandidateSet` `{method: bytes}`, smallest first |
+| `CandidateSet` | `dict` subclass with `.errors = {method: reason}` |
+| `CompressionConfig`, `DEFAULT_CONFIG` | DPI, JPEG quality, PNG level, colour space, `max_long_edge_pt`, methods |
+| `CompressionFailed`, `CompressionCancelled` | failed run (`strict=True`, `.errors`) / cooperative cancel |
+| `compress_pdf_bytes(pdf_bytes, dpi, method)` | one render method, never worse than the input (`ValueError` for a bad method / dpi) |
+| `reencode_pdf_structure`, `recompress_with_pikepdf` | structural helpers (return their input on error) |
+| `raster.open_pdf(bytes)` -> `page_count` / `page_size(i)` / `render(i, dpi, gray)`, `RasterError` | the rasterizer port (pdfium) |
+| `pdfinfo.page_count(data)`, `pdfinfo.page_dims(data)` | page count and displayed page sizes via pikepdf, no rendering; `/Rotate` that is no multiple of 90 is truncated like pdfium (45 -> 0, 135 -> 90) |
+| `pixels.capped_dpi_for_size`, `cpu.worker_count`, `cpu.set_current_thread_below_normal`, `cpu.SystemCpuSampler` | pixel budget and CPU-fairness primitives |
+
+An unknown `BELEG_RASTER` backend falls back to pdfium and logs a warning once per name.
+
 ## Install
 
 ```

@@ -4,9 +4,10 @@
 
 Replaces the former PyMuPDF (``fitz``) uses that never rendered anything. Pure: no host
 imports, no rendering. ``page_dims`` reproduces how a viewer sizes a page — inherited
-page-tree attributes, CropBox∩MediaBox, /Rotate (snapped to 0/90/180/270) and /UserUnit —
+page-tree attributes, CropBox∩MediaBox, /Rotate (truncated to a multiple of 90 like pdfium) and /UserUnit —
 including the defaults a tolerant reader (MuPDF) falls back to for a missing or empty box
-(US Letter, 612x792 pt), so callers see the same numbers as before the swap.
+(US Letter, 612x792 pt), so callers see the same numbers as before the swap
+(the one deliberate difference: a /Rotate that is no multiple of 90 is truncated like pdfium, not snapped like MuPDF).
 """
 
 import io
@@ -110,14 +111,10 @@ def _page_size(page_obj) -> Tuple[float, float]:
         rot = int(_num(_inherited(page_obj, "/Rotate")))
     except Exception:
         rot = 0
-    if rot < 0:
-        rot = 360 - ((-rot) % 360)
-    if rot >= 360:
-        rot %= 360
-    rot = 90 * ((rot + 45) // 90)
-    if rot >= 360:
-        rot = 0
-    if rot in (90, 270):
+    # pdfium (the rasterizer) TRUNCATES: int(rot / 90) % 4 (45 -> 0, 135 -> 90, -100 -> 270), so the aspect
+    # reported here matches the page that is actually drawn. (MuPDF snapped to the nearest 90.)
+    quarter = int(rot / 90) % 4
+    if quarter in (1, 3):
         w, h = h, w
     return (w, h)
 

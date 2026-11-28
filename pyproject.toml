@@ -7,7 +7,7 @@ name = "belegtool-compress"
 version = "0.2.0"
 description = "Render-based and structural PDF compression (JPG/PNG/pikepdf variants), pdfium rasterizer port and CPU-fairness primitives"
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.12"
 license = "AGPL-3.0-or-later"
 license-files = ["LICENSE", "COPYING"]
 # Rasterizing: pypdfium2 (BSD-3-Clause / Apache-2.0, bundled pdfium). PyMuPDF (AGPL) is only the optional test oracle.

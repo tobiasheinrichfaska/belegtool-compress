@@ -292,7 +292,7 @@ def get_backend(name: Optional[str] = None):
     wanted = (name or os.environ.get("BELEG_RASTER", "") or "pdfium").strip().lower()
     factory = _FACTORIES.get(wanted)
     if factory is None:
-        logger.warning("Unbekanntes Raster-Backend %r - verwende pdfium.", wanted)
+        cpu._warn_once("raster:" + wanted, "Unbekanntes Raster-Backend %r - verwende pdfium.", wanted)
         factory = _FACTORIES["pdfium"]
     return factory()
 

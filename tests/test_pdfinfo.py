@@ -37,9 +37,13 @@ def test_plain_page():
 
 @pytest.mark.parametrize("rot, swapped", [
     (0, False), (90, True), (180, False), (270, True), (360, False), (450, True),
-    (-90, True), (-180, False), (44, False), (45, True), (85, True), (135, False),
+    (-90, True), (-180, False),
+    # a non-multiple of 90 is TRUNCATED like pdfium does (int(rot / 90) % 4), so the placeholder aspect
+    # that page_dims reports matches the page the rasterizer really draws (R5-7)
+    (44, False), (45, False), (85, False), (89, False), (100, True), (135, True), (179, True),
+    (-45, False), (-100, True), (-135, True),
 ])
-def test_rotate_swaps_and_snaps(rot, swapped):
+def test_rotate_swaps_and_truncates_like_pdfium(rot, swapped):
     assert _dims(_pdf(Rotate=rot)) == ((200, 100) if swapped else (100, 200))
 
 

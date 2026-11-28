@@ -289,3 +289,13 @@ def test_pool_threads_are_background_threads():
     t.start()
     t.join()
     assert seen == [True]
+
+
+@pytest.mark.parametrize("rot", [0, 44, 45, 89, 90, 100, 135, 179, 180, -45, -100, 270])
+def test_pdfinfo_page_dims_agree_with_the_rasterizer_for_any_rotate(rot):
+    """The placeholder aspect (pdfinfo) and the page pdfium really draws must not disagree (R5-7)."""
+    from belegtool_compress import pdfinfo
+    data = make_pdf([{"mediabox": [0, 0, 300, 500], "rotate": rot}])
+    with raster.open_pdf(data) as doc:
+        w, h = doc.page_size(0)
+    assert pdfinfo.page_dims(data) == [(w, h)]
