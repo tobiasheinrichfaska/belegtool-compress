@@ -71,7 +71,7 @@ def _warn_once(key: str, msg: str, *args) -> None:
 
 def worker_count(
     *,
-    env: Mapping[str, str] = os.environ,
+    env: Optional[Mapping[str, str]] = None,
     cpu_count: Optional[int] = None,
     remote: Optional[bool] = None,
 ) -> int:
@@ -82,6 +82,8 @@ def worker_count(
     Always at least 1 (so a single-core box still makes progress). The override is clamped to
     ``MAX_WORKERS_OVERRIDE``. Note: the compression pool is sized ONCE, by the first call.
     """
+    if env is None:
+        env = os.environ   # resolved per call (a default of os.environ would print the whole environment in help())
     override = env.get("BELEG_WORKERS", "").strip()
     if override:
         if override.isascii() and override.isdigit():

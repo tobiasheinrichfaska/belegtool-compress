@@ -99,3 +99,13 @@ def test_sampler_fully_busy_and_fully_idle():
 def test_sampler_unknown_reading_assumes_idle():
     s = SystemCpuSampler(reader=lambda: None)
     assert s.load() == 0.0
+
+
+def test_worker_count_signature_does_not_embed_the_environment(monkeypatch):
+    """R6-5: help()/inspect.signature must not print os.environ; the default is resolved at call time."""
+    import inspect
+    assert inspect.signature(worker_count).parameters["env"].default is None
+    monkeypatch.setenv("BELEG_WORKERS", "3")
+    assert worker_count() == 3
+    monkeypatch.setenv("BELEG_WORKERS", "2")
+    assert worker_count() == 2
