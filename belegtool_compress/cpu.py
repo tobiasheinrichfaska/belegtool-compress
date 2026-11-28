@@ -59,6 +59,14 @@ def is_remote_session(*, _force: Optional[bool] = None) -> bool:
 
 
 _WARNED_OVERRIDES: set = set()
+_MAX_WARNED = 16               # bound the once-per-value warning cache (a hostile env cannot grow it)
+MAX_WORKERS_OVERRIDE = 64      # BELEG_WORKERS above this is clamped (each worker holds its own pdf session)
+
+
+def _warn_once(key: str, msg: str, *args) -> None:
+    if key not in _WARNED_OVERRIDES and len(_WARNED_OVERRIDES) < _MAX_WARNED:
+        _WARNED_OVERRIDES.add(key)
+        logger.warning(msg, *args)
 
 
 def worker_count(
@@ -71,19 +79,23 @@ def worker_count(
 
     ``BELEG_WORKERS`` (a positive int) overrides everything. Otherwise:
     ``clamp(1, cores - 1, cap)`` where the cap is smaller in an RDP session.
-    Always at least 1 (so a single-core box still makes progress).
+    Always at least 1 (so a single-core box still makes progress). The override is clamped to
+    ``MAX_WORKERS_OVERRIDE``. Note: the compression pool is sized ONCE, by the first call.
     """
     override = env.get("BELEG_WORKERS", "").strip()
     if override:
         if override.isascii() and override.isdigit():
             try:
-                if int(override) >= 1:
-                    return int(override)
-            except ValueError:  # pragma: no cover - defensive
+                n = int(override)
+                if n >= 1:
+                    if n > MAX_WORKERS_OVERRIDE:
+                        _warn_once("clamp:" + override[:32], "BELEG_WORKERS=%s auf %d begrenzt",
+                                   override[:32], MAX_WORKERS_OVERRIDE)
+                        n = MAX_WORKERS_OVERRIDE
+                    return n
+            except ValueError:  # over-long digit strings (int() digit limit)
                 pass
-        if override not in _WARNED_OVERRIDES:  # once per process, not on every call
-            _WARNED_OVERRIDES.add(override)
-            logger.warning("BELEG_WORKERS=%r ignoriert (erwartet: positive ganze Zahl)", override)
+        _warn_once(override[:64], "BELEG_WORKERS=%r ignoriert (erwartet: positive ganze Zahl)", override[:64])
     cores = cpu_count if cpu_count is not None else (os.cpu_count() or 2)
     cap = CAP_REMOTE if (is_remote_session() if remote is None else remote) else CAP_LOCAL
     return max(1, min(cap, cores - 1))
@@ -189,8 +201,8 @@ def default_budget_for_ram(total_bytes: int) -> int:
     return max(_CACHE_BUDGET_FLOOR, min(_CACHE_BUDGET_CEIL, int(total_bytes * _CACHE_RAM_FRACTION)))
 
 
-def total_physical_ram() -> int:
-    """Installed physical RAM in bytes (Windows ``GlobalMemoryStatusEx``); 0 on failure."""
+def _memstatus():
+    """``MEMORYSTATUSEX`` filled by ``GlobalMemoryStatusEx`` (Windows), else ``None``."""
     try:
         import ctypes
         from ctypes import wintypes
@@ -211,7 +223,46 @@ def total_physical_ram() -> int:
         stat = MEMORYSTATUSEX()
         stat.dwLength = ctypes.sizeof(MEMORYSTATUSEX)
         if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(stat)):
-            return int(stat.ullTotalPhys)
+            return stat
+    except Exception:
+        pass
+    return None
+
+
+def total_physical_ram() -> int:
+    """Installed physical RAM in bytes (Windows ``GlobalMemoryStatusEx``); 0 on failure."""
+    stat = _memstatus()
+    return int(stat.ullTotalPhys) if stat is not None else 0
+
+
+def _meminfo_available(path: str = "/proc/meminfo") -> int:
+    """``MemAvailable`` of a Linux ``/proc/meminfo``-style file in bytes; 0 if missing/unparsable."""
+    try:
+        with open(path, "r", encoding="ascii", errors="replace") as fh:
+            for line in fh:
+                if line.startswith("MemAvailable:"):
+                    return int(line.split()[1]) * 1024
     except Exception:
         pass
     return 0
+
+
+def available_ram() -> int:
+    """Currently available physical RAM in bytes (Windows ``GlobalMemoryStatusEx``, Linux
+    ``/proc/meminfo``); 0 = unknown (callers then apply no RAM cap)."""
+    if IS_WINDOWS:
+        stat = _memstatus()
+        return int(stat.ullAvailPhys) if stat is not None else 0
+    if sys.platform.startswith("linux"):
+        return _meminfo_available()
+    return 0
+
+
+def workers_for_ram(workers: int, bytes_per_worker: int, avail: Optional[int] = None) -> int:
+    """Lower ``workers`` so that, together, they use at most HALF of the available RAM (other sessions /
+    users need some too). ``avail`` 0/unknown or no per-worker cost -> unchanged; never below 1."""
+    if avail is None:
+        avail = available_ram()
+    if avail <= 0 or bytes_per_worker <= 0:
+        return workers
+    return max(1, min(workers, (avail // 2) // bytes_per_worker))

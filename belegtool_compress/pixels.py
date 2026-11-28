@@ -4,7 +4,8 @@
 
 A hostile/oversized MediaBox (up to 200x200 in) would otherwise make the rasterizer allocate GBs.
 ~64 MP = ~192 MB RGB - far above any legitimate page at compression DPI, so normal renders are
-never affected. (The host's preview renderer keeps its own copy of this tiny function; keep both in step.)
+never affected. (The host's preview renderer keeps its own copy of the AREA budget only; the per-side cap below is for
+JPEG encoding in the compression path and is intentionally not mirrored there - the preview encodes PNG.)
 """
 
 import logging

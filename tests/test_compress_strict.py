@@ -89,10 +89,10 @@ def test_partial_failure_is_a_normal_result(monkeypatch):
     data = _noisy_pdf()
     real = C._render_pdf_as_images
 
-    def flaky(input_bytes, dpi, method, config, cancel):
+    def flaky(input_bytes, dpi, method, config, cancel, **kw):
         if method == "png":
             raise RuntimeError("boom")
-        return real(input_bytes, dpi=dpi, method=method, config=config, cancel=cancel)
+        return real(input_bytes, dpi=dpi, method=method, config=config, cancel=cancel, **kw)
 
     monkeypatch.setattr(C, "_render_pdf_as_images", flaky)
     res = C.compress_all_methods(data, dpi=100, strict=True)

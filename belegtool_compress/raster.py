@@ -238,6 +238,10 @@ class _PdfiumSession:
             raise RasterError(f"Seite {index} nicht renderbar: {e}") from e
         finally:
             PDFIUM_LOCK.release()
+        # to_pil() already yields an owned RGB image for our (white-filled) render; converting RGB->RGB
+        # would only allocate a second full-frame copy (~3 B/px, per concurrent worker).
+        if not gray and img.mode == "RGB":
+            return img
         return img.convert("L" if gray else "RGB")
 
     def close(self) -> None:

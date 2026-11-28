@@ -98,13 +98,24 @@ class CompressionFailed(RuntimeError):
         self.errors = dict(errors or {})
 
 
+class CandidateSet(dict):
+    """The ``{method: bytes}`` result of :func:`compress_all_methods` (a plain ``dict`` in every respect:
+    ``==``, ``json``, ``pickle``), plus ``.errors = {method: reason}`` for every render-based method that
+    failed or lost pages. ``{}`` when everything worked, and also for an unreadable source (no method ran).
+    A host should not persist a "nothing smaller" verdict derived from a set whose ``.errors`` is non-empty."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.errors = {}
+
+
 def compress_all_methods(
     input_bytes: bytes,
     dpi: int = DEFAULT_CONFIG.dpi,
     config: CompressionConfig = DEFAULT_CONFIG,
     cancel=None,
     strict: bool = False,
-) -> dict:
+) -> CandidateSet:
     """Run every available compression method and return {method_name: bytes}.
 
     Only entries smaller than the input are included. The dict is sorted
@@ -120,9 +131,12 @@ def compress_all_methods(
     candidate and at least one render-based method errored / was dropped for losing pages, so callers can
     tell "failed" from "nothing smaller" (no candidate, no error -> ``{}``). The structural ``pikepdf``
     method never counts as a failure (it falls back to the input on error).
+
+    The result is a ``dict`` subclass (:class:`CandidateSet`): ``.errors`` carries the per-method reasons
+    (the first per-page exception text included) even when other methods produced candidates.
     """
-    candidates = {}
-    errors = {}
+    candidates = CandidateSet()
+    errors = candidates.errors
     # Source page count, for the truncation guard below. If even counting fails,
     # the input is too broken to compress safely — offer nothing.
     try:
@@ -131,19 +145,20 @@ def compress_all_methods(
         logger.warning("Kompression übersprungen (Quelle nicht lesbar): %s", e)
         if strict:
             raise CompressionFailed(f"Quelle nicht lesbar: {e}") from e
-        return {}
+        return candidates
     if n_pages == 0:
-        return {}  # nothing to compress (a page-less document is never "smaller")
+        return candidates  # nothing to compress (a page-less document is never "smaller")
 
     for method in config.methods:
         if cancel is not None and cancel():
             raise CompressionCancelled()
+        page_errors = []
         try:
             if method == "pikepdf":
                 result = recompress_with_pikepdf(input_bytes)
             else:
                 result = _render_pdf_as_images(input_bytes, dpi=dpi, method=method,
-                                               config=config, cancel=cancel)
+                                               config=config, cancel=cancel, page_errors=page_errors)
                 result = reencode_pdf_structure(result)
             # Never offer a truncated candidate: _render_pdf_as_images SKIPS a page
             # that fails to rasterize, so a "smaller" result can be smaller because
@@ -154,7 +169,8 @@ def compress_all_methods(
                 logger.warning("Kompression '%s' verworfen: %d statt %d Seiten",
                                method, n_out, n_pages)
                 if method != "pikepdf":
-                    errors[method] = f"{n_out} statt {n_pages} Seiten"
+                    errors[method] = f"{n_out} statt {n_pages} Seiten" + (
+                        f" ({min(page_errors)[1]})" if page_errors else "")
                 continue
             if len(result) < len(input_bytes):
                 candidates[method] = result
@@ -168,7 +184,9 @@ def compress_all_methods(
     if strict and errors and not candidates:
         detail = "; ".join(f"{m}: {r}" for m, r in errors.items())
         raise CompressionFailed(f"Komprimierung fehlgeschlagen ({detail})", errors)
-    return dict(sorted(candidates.items(), key=lambda kv: len(kv[1])))
+    ordered = CandidateSet(sorted(candidates.items(), key=lambda kv: len(kv[1])))
+    ordered.errors = errors
+    return ordered
 
 
 # --- parallel page rendering ----------------------------------------------
@@ -207,6 +225,34 @@ def _contiguous_chunks(n: int, k: int):
     return [list(range(i, min(i + size, n))) for i in range(0, n, size)]
 
 
+# A render holds ~7 B/px at once (4 B pdfium bitmap + 3 B PIL image), per concurrent worker.
+_BYTES_PER_PIXEL = 7
+
+
+def _page_pixels(page_w, page_h, dpi, config) -> float:
+    """Pixels of one page as _render_one_page will render it (width clamp + pixel budget)."""
+    dpi_rel = dpi
+    if config.max_width_pt is not None and page_w > config.max_width_pt:
+        dpi_rel = max(1, int(dpi * config.max_width_pt / page_w))
+    dpi_rel = capped_dpi_for_size(page_w, page_h, dpi_rel)
+    return (page_w * dpi_rel / 72.0) * (page_h * dpi_rel / 72.0)
+
+
+def _ram_limited_workers(src, workers, n_pages, dpi, config) -> int:
+    """Cap ``workers`` by the RAM available right now and the largest page's render size, so a stack of
+    huge pages cannot make N concurrent renders exhaust the machine (unknown RAM -> unchanged)."""
+    if cpu.available_ram() <= 0:
+        return workers
+    biggest = 0.0
+    for i in range(n_pages):
+        try:
+            w, h = src.page_size(i)
+        except Exception:
+            continue
+        biggest = max(biggest, _page_pixels(w, h, dpi, config))
+    return cpu.workers_for_ram(workers, int(biggest * _BYTES_PER_PIXEL) + (1 << 20), cpu.available_ram())
+
+
 def _render_one_page(doc, page_index, dpi, method, config, pil_mode):
     """Rasterize + encode a single page → (img_bytes, width, height). Pure: no shared state besides the
     rasterizer's own lock, so it is safe to run on a worker thread (with that thread's session ``doc``)."""
@@ -235,7 +281,7 @@ def _render_one_page(doc, page_index, dpi, method, config, pil_mode):
     return buf.getvalue(), target_width, target_height
 
 
-def _render_chunk(input_bytes, indices, dpi, method, config, pil_mode, cancel=None):
+def _render_chunk(input_bytes, indices, dpi, method, config, pil_mode, cancel=None, page_errors=None):
     """Render a contiguous range of pages on one worker, each chunk on its OWN raster session.
     Checks ``cancel`` per page so a removed node's compression stops promptly."""
     out = []
@@ -250,6 +296,8 @@ def _render_chunk(input_bytes, indices, dpi, method, config, pil_mode, cancel=No
                 raise
             except Exception as e:
                 logger.warning("Fehler bei Seite %d: %s", page_index, e)
+                if page_errors is not None:  # (page, text); the caller reports the lowest page
+                    page_errors.append((page_index, str(e) or type(e).__name__))
     return out
 
 
@@ -259,6 +307,7 @@ def _render_pdf_as_images(
     method: str = "jpg",
     config: CompressionConfig = DEFAULT_CONFIG,
     cancel=None,
+    page_errors=None,
 ) -> bytes:
     """Renders every page to an image.  Broken pages are skipped.
 
@@ -275,18 +324,19 @@ def _render_pdf_as_images(
     else:
         pil_mode = "L" if config.colorspace == "gray" else "RGB"
 
+    # rasterize+encode every page (the slow part) — across workers when it pays off
     with raster.open_pdf(input_bytes, background=True) as src:
         n_pages = src.page_count
-
-    # rasterize+encode every page (the slow part) — across workers when it pays off
-    workers = min(cpu.worker_count(), max(1, n_pages))
+        workers = min(cpu.worker_count(), max(1, n_pages))
+        if workers > 1 and n_pages >= _PARALLEL_MIN_PAGES:
+            workers = _ram_limited_workers(src, workers, n_pages, dpi, config)
     if workers <= 1 or n_pages < _PARALLEL_MIN_PAGES:
-        rendered = _render_chunk(input_bytes, range(n_pages), dpi, method, config, pil_mode, cancel)
+        rendered = _render_chunk(input_bytes, range(n_pages), dpi, method, config, pil_mode, cancel, page_errors)
     else:
         pool = _get_compress_pool()
         chunks = _contiguous_chunks(n_pages, workers)
         rendered = []
-        futures = [pool.submit(_render_chunk, input_bytes, ch, dpi, method, config, pil_mode, cancel)
+        futures = [pool.submit(_render_chunk, input_bytes, ch, dpi, method, config, pil_mode, cancel, page_errors)
                    for ch in chunks]
         try:
             for fut in futures:

@@ -47,7 +47,7 @@ def test_strict_no_candidates_with_one_failed_method_raises_with_errors(monkeypa
     data = _page_pdf(200, 200, 2)  # tiny: nothing can be smaller
     bigger = _noisy_pdf()  # 2 pages, much larger than ``data``
 
-    def flaky(input_bytes, dpi, method, config, cancel):
+    def flaky(input_bytes, dpi, method, config, cancel, **kw):
         if method == "jpg":
             raise RuntimeError("JPEG zu gross")
         return bigger  # "png" worked but is larger -> no candidate

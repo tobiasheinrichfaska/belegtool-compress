@@ -16,6 +16,13 @@ the host application. Origin: split out with its full history from DigitalerUnte
   (`.errors = {method: reason}`) when the source is unreadable, or there is **no candidate** and a render-based method errored /
   lost pages, so a **failed** run can be told apart from a run that simply found **nothing smaller** (still `{}`). The
   structural `pikepdf` method never counts as failed. Hosts should not persist a "no gain" verdict on `CompressionFailed`.
+- The result is a `CandidateSet` (a `dict` subclass: `==`, `json`, `pickle` behave like a plain dict) whose `.errors = {method: reason}`
+  lists every render-based method that failed or lost pages - also when other methods produced candidates (reason = the page-level
+  cause, e.g. `1 statt 2 Seiten (Seite 1 bei 1 DPI zu gross ...)`). `.errors` is `{}` when all methods worked **and** for an unreadable
+  source (no method ran; `strict=True` raises `CompressionFailed` there). Do not persist a "nothing smaller" verdict from a set with
+  non-empty `.errors`.
+- Worker count: `BELEG_WORKERS` is clamped to 64; for large documents the pool is further limited to half of the currently available RAM
+  (`cpu.available_ram`, `cpu.workers_for_ram`; ~7 bytes per pixel of the largest page per worker; unknown RAM = no cap).
 - `CompressionConfig` centralises DPI, JPEG quality, PNG level, colour space, max width; `CompressionCancelled`
   is raised through the page loop when `cancel()` returns true.
 - Large documents (>= 50 pages) rasterise on a capped, below-normal-priority thread pool (`cpu.py`:
@@ -29,13 +36,14 @@ the host application. Origin: split out with its full history from DigitalerUnte
   The production backend is **pypdfium2** (BSD-3-Clause / Apache-2.0, bundled pdfium); `BELEG_RASTER` selects a
   backend (`pdfium` is the default, other backends can be registered with `raster.register_backend`).
   `/UserUnit` is honoured, grey = RGB render + Pillow luminance, pages are drawn with annotations and form fields on white.
-- `pixels.capped_dpi` / `capped_dpi_for_size` clamp the render DPI so a page stays within `MAX_RENDER_PIXELS` (64 MP).
+- `pixels.capped_dpi` / `capped_dpi_for_size` clamp the render DPI so a page stays within `MAX_RENDER_PIXELS` (64 MP) **and** within `MAX_SIDE_PIXELS` (65 000 px per side: JPEG cannot encode more, PNG could; the cap is for the compression path
+  and silently lowers the DPI of a very long page).
 
 ## Install
 
 ```
 pip install .                      # from this directory
-pip install "belegtool-compress @ git+https://github.com/tobiasheinrichfaska/belegtool-compress.git@v0.1.0"
+pip install "belegtool-compress @ git+https://github.com/tobiasheinrichfaska/belegtool-compress.git@v0.2.0"
 pip install -e .[dev] && pytest    # development (dev pulls PyMuPDF, see below)
 ```
 
