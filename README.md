@@ -60,12 +60,20 @@ pip install -e .[dev] && pytest    # development (dev pulls PyMuPDF, see below)
 
 Dependencies: pypdfium2, Pillow, pikepdf, pypdf.
 
+## Limitations
+
+- **Encryption / owner permissions are not carried over.** A source encrypted with an EMPTY user password (owner restrictions such as
+  "no printing / no extraction") opens and compresses, but every derived variant - including the structural `pikepdf` one - is written
+  unencrypted and without those restrictions. A source with a real password cannot be rasterized (`RasterError`; `compress_all_methods`
+  returns `{}` or raises `CompressionFailed` with `strict=True`). The host warns about lost restrictions at import.
+
 ## Licensing note - rasterizer
 
 Rasterizing uses **pypdfium2** (BSD-3-Clause / Apache-2.0; the wheel bundles the pdfium binary under BSD-3-Clause and
 permissive third-party licences, listed in the wheel's `dist-info/licenses/`). PyMuPDF/MuPDF (AGPL-3.0 / Artifex
 commercial) is **not a dependency** of the library; it is only the optional parity oracle of the tests
-(`pip install .[oracle]`, tests skip without it). Measured parity with PyMuPDF: `docs/pdfium-spike.md` in the main repository.
+(`pip install .[oracle]` = PyMuPDF + numpy). Without PyMuPDF / numpy the test modules that need them are **skipped** at collection (they
+report `SKIPPED`, never `ERROR`); the pdfium, pdfinfo, cpu, strict-mode and standalone tests run regardless. `python -W error -m pytest` is green. Measured parity with PyMuPDF: `docs/pdfium-spike.md` in the main repository.
 
 ## License
 

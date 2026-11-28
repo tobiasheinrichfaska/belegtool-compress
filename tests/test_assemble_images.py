@@ -6,12 +6,12 @@ pikepdf. fitz is used HERE only as the independent oracle (rendering the result)
 
 import io
 
-import fitz
 import pikepdf
 import pytest
 from pypdf import PdfReader
 from PIL import Image, ImageChops, ImageDraw
 
+from oracle import fitz  # noqa: E402  (skips the module without PyMuPDF)
 from belegtool_compress import compress as cmp
 
 
@@ -56,7 +56,8 @@ def _mean_diff(a, b):
     if a.size != b.size:
         b = b.resize(a.size)
     diff = ImageChops.difference(a, b).convert("L")
-    return sum(diff.getdata()) / (a.width * a.height)
+    # histogram-weighted mean: works on every Pillow (Image.getdata is removed in Pillow 14)
+    return sum(v * n for v, n in enumerate(diff.histogram())) / (a.width * a.height)
 
 
 @pytest.mark.parametrize("mode", ["L", "RGB"])

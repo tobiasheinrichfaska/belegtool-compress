@@ -8,11 +8,11 @@ deliberate improvement."""
 
 import io
 
-import fitz
 import pikepdf
 import pytest
 from PIL import Image, ImageDraw
 
+from oracle import fitz  # noqa: E402  (skips the module without PyMuPDF)
 from belegtool_compress import compress as cmp
 
 

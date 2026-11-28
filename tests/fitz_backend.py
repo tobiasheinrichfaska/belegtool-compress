@@ -7,7 +7,7 @@ import io
 import warnings
 
 warnings.filterwarnings("ignore", message=".*fitz.*deprecated.*", category=FutureWarning)
-import fitz  # noqa: E402
+from oracle import fitz  # noqa: E402
 from PIL import Image  # noqa: E402
 
 from belegtool_compress import raster  # noqa: E402

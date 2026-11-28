@@ -8,10 +8,11 @@ where the methods worked and simply found no gain still returns ``{}``.
 """
 import io
 
-import numpy as np
 import pikepdf
 import pytest
 from PIL import Image
+
+np = pytest.importorskip("numpy")
 
 import belegtool_compress
 from belegtool_compress import compress as C

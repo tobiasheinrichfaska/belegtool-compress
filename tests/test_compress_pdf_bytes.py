@@ -33,7 +33,7 @@ def test_compress_render_giant_page_is_bounded(monkeypatch):
     preview renders: the page scaling alone leaves a TALL MediaBox unbounded
     (legal width × hostile height), reached automatically via the proactive
     compress sweep on open (audit 2026-06-12)."""
-    import fitz
+    from oracle import fitz
     from PIL import Image
     from belegtool_compress import compress as cpb
     from belegtool_compress import pixels, raster

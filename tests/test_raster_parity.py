@@ -13,9 +13,7 @@ import io
 
 import pytest
 
-pytest.importorskip("fitz")
-
-import fitz  # noqa: E402
+from oracle import fitz  # noqa: E402  (skips the module without PyMuPDF)
 from PIL import Image, ImageChops, ImageFilter, ImageStat  # noqa: E402
 
 import fitz_backend  # noqa: E402,F401  (registers BELEG_RASTER=pymupdf)

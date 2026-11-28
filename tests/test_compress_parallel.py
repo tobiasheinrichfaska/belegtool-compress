@@ -8,9 +8,9 @@ multi-worker code path."""
 import hashlib
 import threading
 
-import fitz
 import pytest
 
+from oracle import fitz  # noqa: E402  (skips the module without PyMuPDF)
 from belegtool_compress import compress as C
 
 

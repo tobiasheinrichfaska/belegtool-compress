@@ -4,9 +4,9 @@
 
 import io
 
-import fitz
 from PIL import Image
 
+from oracle import fitz  # noqa: E402  (skips the module without PyMuPDF)
 from belegtool_compress.compress import (
     CompressionConfig,
     _render_pdf_as_images,

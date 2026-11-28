@@ -4,8 +4,9 @@
 
 import io
 
-import fitz
 from PIL import Image
+
+from oracle import fitz
 
 
 def create_valid_pdf(pages=1) -> bytes:
