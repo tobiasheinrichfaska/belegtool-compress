@@ -5,6 +5,9 @@ import concurrent.futures
 import hashlib
 import io
 import logging
+import math
+import numbers
+import operator
 import threading
 from dataclasses import dataclass
 from typing import Optional, Tuple
@@ -15,6 +18,20 @@ from belegtool_compress import cpu, raster
 from belegtool_compress.pixels import capped_dpi_for_size
 
 logger = logging.getLogger("belegtool_compress")
+
+
+RENDER_METHODS = ("jpg", "jpg_color", "png")
+ALL_METHODS = RENDER_METHODS + ("pikepdf",)
+
+
+def _check_dpi(dpi) -> None:
+    """``dpi`` must be a finite real number > 0 (numpy scalars included; bool, NaN, inf, strings are refused)."""
+    try:
+        ok = isinstance(dpi, numbers.Real) and not isinstance(dpi, bool) and dpi > 0 and math.isfinite(dpi)
+    except OverflowError:  # an int beyond float range
+        ok = False
+    if not ok:
+        raise ValueError(f"dpi muss eine endliche Zahl > 0 sein, nicht {dpi!r}")
 
 
 @dataclass(frozen=True)
@@ -50,6 +67,38 @@ class CompressionConfig:
     # "jpg"/"png" render grayscale; "jpg_color" keeps colour; "pikepdf" is
     # structural-only (no re-render, colour preserved).
     methods: Tuple[str, ...] = ("jpg", "jpg_color", "png", "pikepdf")
+
+    def __post_init__(self):
+        """Fail fast (``ValueError``) on values that would silently produce broken output (a 0-point page box,
+        an invalid codec setting, a ``methods`` string iterated per character). Valid configs are unchanged."""
+        _check_dpi(self.dpi)
+        for name, lo, hi in (("jpeg_quality", 1, 100), ("jpeg_quality_color", 1, 100), ("png_compress_level", -1, 9)):
+            value = getattr(self, name)
+            try:
+                ok = not isinstance(value, bool) and lo <= operator.index(value) <= hi
+            except TypeError:
+                ok = False
+            if not ok:
+                raise ValueError(f"{name} muss eine ganze Zahl von {lo} bis {hi} sein, nicht {value!r}")
+        if self.colorspace not in ("gray", "rgb"):
+            raise ValueError(f"colorspace muss 'gray' oder 'rgb' sein, nicht {self.colorspace!r}")
+        for name in ("max_long_edge_pt", "max_width_pt"):
+            value = getattr(self, name)
+            if value is None:
+                continue
+            try:
+                ok = isinstance(value, numbers.Real) and not isinstance(value, bool) and value > 0 and math.isfinite(value)
+            except OverflowError:
+                ok = False
+            if not ok:
+                raise ValueError(f"{name} muss None oder eine endliche Zahl > 0 sein, nicht {value!r}")
+        if isinstance(self.methods, str) or not isinstance(self.methods, (tuple, list)):
+            raise ValueError(f"methods muss ein Tupel von Methodennamen sein, nicht {self.methods!r}")
+        for method in self.methods:
+            if method not in ALL_METHODS:
+                raise ValueError(f"Unbekannte Komprimierungsmethode: {method!r} (erlaubt: {', '.join(ALL_METHODS)})")
+        object.__setattr__(self, "methods", tuple(self.methods))   # a list works, but keeps the frozen config hashable
+
 
 
 # Module-level default used by all public entry points.
@@ -91,15 +140,6 @@ def compress_pdf_bytes(input_bytes: bytes, dpi: int = 150, method: str = "jpg") 
     return reencoded if len(reencoded) < len(input_bytes) else input_bytes
 
 
-RENDER_METHODS = ("jpg", "jpg_color", "png")
-ALL_METHODS = RENDER_METHODS + ("pikepdf",)
-
-
-def _check_dpi(dpi) -> None:
-    if not isinstance(dpi, (int, float)) or isinstance(dpi, bool) or not dpi > 0:
-        raise ValueError(f"dpi muss > 0 sein, nicht {dpi!r}")
-
-
 def _strict_page_count(data: bytes) -> int:
     """Page count that RAISES on unreadable input (callers treat that as 'do not compress')."""
     with pikepdf.open(io.BytesIO(data), suppress_warnings=True) as pdf:
@@ -139,7 +179,7 @@ class CandidateSet(dict):
 
 def compress_all_methods(
     input_bytes: bytes,
-    dpi: int = DEFAULT_CONFIG.dpi,
+    dpi: Optional[float] = None,
     config: CompressionConfig = DEFAULT_CONFIG,
     cancel=None,
     strict: bool = False,
@@ -149,7 +189,8 @@ def compress_all_methods(
     Only entries smaller than the input are included. The dict is sorted
     smallest-first so callers can pick dict[next(iter(...))] for the best result.
 
-    An unknown name in ``config.methods`` or ``dpi <= 0`` is a programmer error: ``ValueError`` before anything
+    ``dpi`` defaults to ``config.dpi`` (150); an explicit ``dpi`` wins. An unknown name in ``config.methods`` or a non-positive /
+    non-finite ``dpi`` is a programmer error: ``ValueError`` before anything
     is opened or rendered (never ``CompressionFailed``).
 
     The set of methods tried is taken from ``config.methods``; defaults are
@@ -166,6 +207,7 @@ def compress_all_methods(
     The result is a ``dict`` subclass (:class:`CandidateSet`): ``.errors`` carries the per-method reasons
     (the first per-page exception text included) even when other methods produced candidates.
     """
+    dpi = config.dpi if dpi is None else dpi
     _check_dpi(dpi)
     for method in config.methods:
         if method not in ALL_METHODS:
