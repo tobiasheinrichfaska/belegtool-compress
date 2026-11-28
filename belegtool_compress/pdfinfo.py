@@ -88,16 +88,14 @@ def _page_size(page_obj) -> Tuple[float, float]:
     media = _box(_inherited(page_obj, "/MediaBox"))
     if not _usable(media):
         media = _DEFAULT_BOX
-    crop_obj = _inherited(page_obj, "/CropBox")
-    if crop_obj is not None:
-        crop = _box(crop_obj)
-        if crop is not None:
-            crop = (max(media[0], crop[0]), max(media[1], crop[1]),
-                    min(media[2], crop[2]), min(media[3], crop[3]))
-    else:
-        crop = media
+    crop = _box(_inherited(page_obj, "/CropBox"))
     if not _usable(crop):
-        crop = _DEFAULT_BOX
+        crop = media           # absent / empty / absurd CropBox: pdfium (and a viewer) draws the MediaBox
+    else:
+        crop = (max(media[0], crop[0]), max(media[1], crop[1]),
+                min(media[2], crop[2]), min(media[3], crop[3]))
+        if not _usable(crop):  # a CropBox that does not overlap the MediaBox: nothing drawable (pdfium: 0 x 0); MuPDF's Letter
+            crop = _DEFAULT_BOX
     w, h = crop[2] - crop[0], crop[3] - crop[1]
 
     try:

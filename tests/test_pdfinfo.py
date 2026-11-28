@@ -83,3 +83,25 @@ def test_attributes_are_inherited_from_the_page_tree():
     out = io.BytesIO()
     pdf.save(out)
     assert _dims(out.getvalue()) == (400, 300)
+
+
+@pytest.mark.parametrize("crop", [[0, 0, 0, 0], [10, 10, 10, 90], [50, 20, 50, 20]])
+def test_empty_cropbox_means_the_mediabox(crop):
+    """R6-6: pdfium treats an EMPTY CropBox as absent and draws the MediaBox; pdfinfo used to report US Letter."""
+    data = _pdf(box=(0, 0, 300, 100), CropBox=pikepdf.Array(crop))
+    assert _dims(data) == (300.0, 100.0)
+    import pypdfium2
+    assert pypdfium2.PdfDocument(data)[0].get_size() == (300.0, 100.0)
+
+
+def test_absurd_cropbox_means_the_mediabox():
+    assert _dims(_pdf(box=(0, 0, 300, 100), CropBox=pikepdf.Array([0, 0, 1e12, 1e12]))) == (300.0, 100.0)
+
+
+def test_disjoint_cropbox_keeps_the_letter_fallback():
+    """A CropBox that does not overlap the MediaBox leaves nothing drawable (pdfium: 0 x 0, render error): MuPDF's Letter stays."""
+    assert _dims(_pdf(box=(0, 0, 300, 100), CropBox=pikepdf.Array([400, 400, 900, 900]))) == (612.0, 792.0)
+
+
+def test_unusable_mediabox_is_still_letter():
+    assert _dims(_pdf(box=(0, 0, 0, 0))) == (612.0, 792.0)

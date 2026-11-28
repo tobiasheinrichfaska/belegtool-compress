@@ -65,7 +65,7 @@ the host application. Origin: split out with its full history from DigitalerUnte
 | `compress_pdf_bytes(input_bytes, dpi, method)` | one render method, never worse than the input (`ValueError` for a bad method / dpi) |
 | `reencode_pdf_structure`, `recompress_with_pikepdf` | structural helpers (return their input on error) |
 | `raster.open_pdf(bytes)` -> `page_count` / `page_size(i)` / `render(i, dpi, gray)`, `RasterError` | the rasterizer port (pdfium) |
-| `pdfinfo.page_count(data)`, `pdfinfo.page_dims(data)` | page count and displayed page sizes via pikepdf, no rendering; `/Rotate` that is no multiple of 90 is truncated like pdfium (45 -> 0, 135 -> 90) |
+| `pdfinfo.page_count(data)`, `pdfinfo.page_dims(data)` | page count and displayed page sizes via pikepdf, no rendering; `/Rotate` that is no multiple of 90 is truncated like pdfium (45 -> 0, 135 -> 90); an empty/absent CropBox means the MediaBox (like pdfium), a CropBox disjoint from the MediaBox leaves nothing drawable and reports US Letter (MuPDF's fallback) |
 | `pixels.capped_dpi_for_size`, `cpu.worker_count`, `cpu.set_current_thread_below_normal`, `cpu.SystemCpuSampler` | pixel budget and CPU-fairness primitives |
 
 An unknown `BELEG_RASTER` backend falls back to pdfium and logs a warning once per name.
