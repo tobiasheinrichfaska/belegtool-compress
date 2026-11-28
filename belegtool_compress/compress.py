@@ -88,9 +88,14 @@ class CompressionCancelled(Exception):
 
 
 class CompressionFailed(RuntimeError):
-    """Compression could not run (source unreadable, or every render method errored).
+    """Compression could not run (source unreadable, or no candidate and a render method errored).
 
-    Distinct from "nothing smaller": see ``compress_all_methods(strict=True)``."""
+    Distinct from "nothing smaller": see ``compress_all_methods(strict=True)``.
+    ``errors`` maps method name -> reason for every render method that failed."""
+
+    def __init__(self, message: str, errors=None):
+        super().__init__(message)
+        self.errors = dict(errors or {})
 
 
 def compress_all_methods(
@@ -110,13 +115,14 @@ def compress_all_methods(
     methods and per page; if it returns True, ``CompressionCancelled`` is raised.
 
     ``strict`` (default False = historic behaviour: failures log and yield ``{}``): with ``strict=True``
-    ``CompressionFailed`` is raised when the source is unreadable or when EVERY render-based method
-    errored / was dropped for losing pages, so callers can tell "failed" from "nothing smaller"
-    (which still returns ``{}``). Partial failure (some method worked) is a normal result. The
-    structural ``pikepdf`` method never counts as a failure (it falls back to the input on error).
+    any non-empty candidate set (``pikepdf`` included) is returned and never raises. ``CompressionFailed``
+    (with ``.errors = {method: reason}``) is raised when the source is unreadable, or when there is NO
+    candidate and at least one render-based method errored / was dropped for losing pages, so callers can
+    tell "failed" from "nothing smaller" (no candidate, no error -> ``{}``). The structural ``pikepdf``
+    method never counts as a failure (it falls back to the input on error).
     """
     candidates = {}
-    attempted = failed = 0
+    errors = {}
     # Source page count, for the truncation guard below. If even counting fails,
     # the input is too broken to compress safely — offer nothing.
     try:
@@ -132,8 +138,6 @@ def compress_all_methods(
     for method in config.methods:
         if cancel is not None and cancel():
             raise CompressionCancelled()
-        if method != "pikepdf":
-            attempted += 1
         try:
             if method == "pikepdf":
                 result = recompress_with_pikepdf(input_bytes)
@@ -149,7 +153,8 @@ def compress_all_methods(
             if n_out != n_pages:
                 logger.warning("Kompression '%s' verworfen: %d statt %d Seiten",
                                method, n_out, n_pages)
-                failed += 1
+                if method != "pikepdf":
+                    errors[method] = f"{n_out} statt {n_pages} Seiten"
                 continue
             if len(result) < len(input_bytes):
                 candidates[method] = result
@@ -158,10 +163,11 @@ def compress_all_methods(
         except Exception as e:
             logger.warning("Kompression '%s' fehlgeschlagen: %s", method, e)
             if method != "pikepdf":
-                failed += 1
+                errors[method] = str(e) or type(e).__name__
 
-    if strict and attempted and failed == attempted:
-        raise CompressionFailed(f"alle {attempted} Render-Methoden sind fehlgeschlagen")
+    if strict and errors and not candidates:
+        detail = "; ".join(f"{m}: {r}" for m, r in errors.items())
+        raise CompressionFailed(f"Komprimierung fehlgeschlagen ({detail})", errors)
     return dict(sorted(candidates.items(), key=lambda kv: len(kv[1])))
 
 
@@ -207,7 +213,7 @@ def _render_one_page(doc, page_index, dpi, method, config, pil_mode):
     page_w, page_h = doc.page_size(page_index)
     if config.max_width_pt is not None and page_w > config.max_width_pt:
         scale_factor = config.max_width_pt / page_w
-        dpi_rel = int(dpi * scale_factor)
+        dpi_rel = max(1, int(dpi * scale_factor))
         target_width = config.max_width_pt
         target_height = page_h * scale_factor
     else:

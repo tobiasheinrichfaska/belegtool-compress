@@ -58,6 +58,9 @@ def is_remote_session(*, _force: Optional[bool] = None) -> bool:
     return os.environ.get("SESSIONNAME", "").upper().startswith("RDP-")
 
 
+_WARNED_OVERRIDES: set = set()
+
+
 def worker_count(
     *,
     env: Mapping[str, str] = os.environ,
@@ -78,7 +81,9 @@ def worker_count(
                     return int(override)
             except ValueError:  # pragma: no cover - defensive
                 pass
-        logger.warning("BELEG_WORKERS=%r ignoriert (erwartet: positive ganze Zahl)", override)
+        if override not in _WARNED_OVERRIDES:  # once per process, not on every call
+            _WARNED_OVERRIDES.add(override)
+            logger.warning("BELEG_WORKERS=%r ignoriert (erwartet: positive ganze Zahl)", override)
     cores = cpu_count if cpu_count is not None else (os.cpu_count() or 2)
     cap = CAP_REMOTE if (is_remote_session() if remote is None else remote) else CAP_LOCAL
     return max(1, min(cap, cores - 1))

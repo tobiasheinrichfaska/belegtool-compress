@@ -12,16 +12,19 @@ the host application. Origin: split out with its full history from DigitalerUnte
 
 - `compress_all_methods(pdf_bytes, dpi, config, cancel)` -> `{method: bytes}`, only candidates smaller than the
   input and with an **unchanged page count** (a variant that lost a page is never offered), smallest first.
-- `compress_all_methods(..., strict=True)` (default `False`, behaviour unchanged) raises `CompressionFailed` when the source
-  is unreadable or every render-based method errored / lost pages, so a **failed** run can be told apart from a run that
-  simply found **nothing smaller** (still `{}`). Partial failure is a normal result; the structural `pikepdf` method
-  never counts as failed. Hosts should not persist a "no gain" verdict on `CompressionFailed`.
+- `compress_all_methods(..., strict=True)` (default `False`, behaviour unchanged) returns any non-empty candidate set (`pikepdf` included) and raises `CompressionFailed`
+  (`.errors = {method: reason}`) when the source is unreadable, or there is **no candidate** and a render-based method errored /
+  lost pages, so a **failed** run can be told apart from a run that simply found **nothing smaller** (still `{}`). The
+  structural `pikepdf` method never counts as failed. Hosts should not persist a "no gain" verdict on `CompressionFailed`.
 - `CompressionConfig` centralises DPI, JPEG quality, PNG level, colour space, max width; `CompressionCancelled`
   is raised through the page loop when `cancel()` returns true.
 - Large documents (>= 50 pages) rasterise on a capped, below-normal-priority thread pool (`cpu.py`:
   `worker_count`, `set_current_thread_below_normal`, `SystemCpuSampler`, RDP-aware caps, `BELEG_WORKERS` override).
   pdfium is not thread safe, so every rasterizer call runs under one process-wide **priority lock**; the pool
   gives fairness (an interactive page overtakes background work), not raw throughput.
+- **Contract:** never open a foreground raster session (the default on a non-pool thread) and then wait for background work
+  (e.g. `compress_all_methods`) on the same thread - background work queues behind every open foreground session, so it hangs. Close
+  the session first (use `with`).
 - `raster.py` is the rasterizer port: `raster.open_pdf(bytes)` -> `page_count` / `page_size(i)` / `render(i, dpi, gray)`.
   The production backend is **pypdfium2** (BSD-3-Clause / Apache-2.0, bundled pdfium); `BELEG_RASTER` selects a
   backend (`pdfium` is the default, other backends can be registered with `raster.register_backend`).

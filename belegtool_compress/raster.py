@@ -297,4 +297,6 @@ def open_pdf(raw: bytes, background: Optional[bool] = None):
     """Open ``raw`` with the selected backend. Raises ``RasterError`` for unusable input."""
     if not raw:
         raise RasterError("leeres PDF")
+    if not isinstance(raw, bytes):  # bytearray / memoryview: the backends (and the UserUnit cache) need bytes
+        raw = bytes(raw)
     return get_backend().open(raw, background)
