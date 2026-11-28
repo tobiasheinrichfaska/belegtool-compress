@@ -22,6 +22,9 @@ the host application. Origin: split out with its full history from DigitalerUnte
   source (no method ran; `strict=True` raises `CompressionFailed` there). Do not persist a "nothing smaller" verdict from a set with
   non-empty `.errors`. Copy with `.copy()` / `copy.copy()` (keeps `.errors`); `dict(r)`, `{**r}` and `r | {}` return a plain dict
   **without** `.errors` - read `.errors` first. Page numbers in reasons are 1-based.
+- Input validation: an unknown method in `config.methods` (or `compress_pdf_bytes(method=...)`) and `dpi <= 0` raise `ValueError`
+  before anything is rendered. `compress_pdf_bytes` returns input that cannot be rasterized (empty, garbage, password protected,
+  zero pages) unchanged, as its docstring promises; a non-`bytes` argument is still a `TypeError`.
 - Worker count: `BELEG_WORKERS` is clamped to 64; for large documents the pool is further limited to half of the currently available RAM
   (`cpu.available_ram`, `cpu.workers_for_ram`; ~7 bytes per pixel of the largest page per worker; unknown RAM = no cap).
 - `CompressionConfig` centralises DPI, JPEG quality, PNG level, colour space and page scaling; `CompressionCancelled`

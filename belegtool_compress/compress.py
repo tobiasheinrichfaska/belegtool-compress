@@ -64,9 +64,18 @@ def compress_pdf_bytes(input_bytes: bytes, dpi: int = 150, method: str = "jpg") 
     the compressed result and the original input so that callers always get
     at most the same size back.
 
-    Valid method values: "jpg" (lossy JPEG, grayscale), "png" (PNG, grayscale).
+    Valid method values: "jpg" (lossy JPEG, grayscale), "jpg_color" (colour JPEG), "png" (PNG, grayscale).
+    An unknown method or ``dpi <= 0`` raises ``ValueError`` before anything is rendered; input that cannot be
+    rasterized (empty, garbage, password protected, zero pages) is returned unchanged.
     """
-    rendered = _render_pdf_as_images(input_bytes, dpi=dpi, method=method)
+    if method not in RENDER_METHODS:
+        raise ValueError(f"Unbekannte Komprimierungsmethode: {method!r} (erlaubt: {', '.join(RENDER_METHODS)})")
+    _check_dpi(dpi)
+    try:
+        rendered = _render_pdf_as_images(input_bytes, dpi=dpi, method=method)
+    except raster.RasterError as e:
+        logger.warning("Kompression übersprungen (Quelle nicht renderbar): %s", e)
+        return input_bytes
     reencoded = reencode_pdf_structure(rendered)
     # Guard against silent page loss: _render_pdf_as_images omits any page that fails to
     # render, so a smaller result could have *fewer* pages than the source. Never return a
@@ -80,6 +89,15 @@ def compress_pdf_bytes(input_bytes: bytes, dpi: int = 150, method: str = "jpg") 
         return input_bytes
     # Otherwise return whichever is smaller: the re-encoded result or the original.
     return reencoded if len(reencoded) < len(input_bytes) else input_bytes
+
+
+RENDER_METHODS = ("jpg", "jpg_color", "png")
+ALL_METHODS = RENDER_METHODS + ("pikepdf",)
+
+
+def _check_dpi(dpi) -> None:
+    if not isinstance(dpi, (int, float)) or isinstance(dpi, bool) or not dpi > 0:
+        raise ValueError(f"dpi muss > 0 sein, nicht {dpi!r}")
 
 
 def _strict_page_count(data: bytes) -> int:
@@ -131,6 +149,9 @@ def compress_all_methods(
     Only entries smaller than the input are included. The dict is sorted
     smallest-first so callers can pick dict[next(iter(...))] for the best result.
 
+    An unknown name in ``config.methods`` or ``dpi <= 0`` is a programmer error: ``ValueError`` before anything
+    is opened or rendered (never ``CompressionFailed``).
+
     The set of methods tried is taken from ``config.methods``; defaults are
     ("jpg", "jpg_color", "png", "pikepdf"). ``cancel`` is an optional predicate checked between
     methods and per page; if it returns True, ``CompressionCancelled`` is raised.
@@ -145,6 +166,10 @@ def compress_all_methods(
     The result is a ``dict`` subclass (:class:`CandidateSet`): ``.errors`` carries the per-method reasons
     (the first per-page exception text included) even when other methods produced candidates.
     """
+    _check_dpi(dpi)
+    for method in config.methods:
+        if method not in ALL_METHODS:
+            raise ValueError(f"Unbekannte Komprimierungsmethode: {method!r} (erlaubt: {', '.join(ALL_METHODS)})")
     candidates = CandidateSet()
     errors = candidates.errors
     # Source page count, for the truncation guard below. If even counting fails,
