@@ -30,7 +30,7 @@ def test_compress_pdf_bytes_keeps_original_when_no_gain():
 
 def test_compress_render_giant_page_is_bounded(monkeypatch):
     """The compress raster path enforces the same per-page pixel budget as the
-    preview renders: the width clamp alone leaves a TALL MediaBox unbounded
+    preview renders: the page scaling alone leaves a TALL MediaBox unbounded
     (legal width × hostile height), reached automatically via the proactive
     compress sweep on open (audit 2026-06-12)."""
     import fitz
@@ -42,11 +42,19 @@ def test_compress_render_giant_page_is_bounded(monkeypatch):
     doc.new_page(width=595, height=14400)  # A4 width → no width clamp; giant height
     data = doc.tobytes()
     doc.close()
+    unscaled = cpb.CompressionConfig(max_long_edge_pt=None)  # isolate the pixel budget from the long-edge cap
     with raster.open_pdf(data) as session:
-        img, w, h = cpb._render_one_page(session, 0, 150, "jpg", cpb.DEFAULT_CONFIG, "L")
+        img, w, h = cpb._render_one_page(session, 0, 150, "jpg", unscaled, "L")
     with Image.open(io.BytesIO(img)) as im:
         assert im.width * im.height <= 250_000  # rendered small, not GBs
     assert (w, h) == (595, 14400)  # placement dims in the output PDF unchanged
+    # with the default config such a roll is scaled to the long-edge cap (aspect kept) and still within budget
+    with raster.open_pdf(data) as session:
+        img, w, h = cpb._render_one_page(session, 0, 150, "jpg", cpb.DEFAULT_CONFIG, "L")
+    with Image.open(io.BytesIO(img)) as im:
+        assert im.width * im.height <= 250_000
+    cap = cpb.DEFAULT_CONFIG.max_long_edge_pt
+    assert h == cap and abs(w - 595 * cap / 14400) < 1e-6
 
 
 def test_compress_all_methods_drops_candidates_that_lose_pages(monkeypatch):

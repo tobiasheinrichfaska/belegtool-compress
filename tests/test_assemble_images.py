@@ -122,20 +122,42 @@ def _two_pages():
     return buf.getvalue()
 
 
-def test_render_pdf_as_images_keeps_pages_and_clamped_sizes():
+def _page_boxes(data):
+    with pikepdf.open(io.BytesIO(data)) as p:
+        return [(float(pg.MediaBox[2]) - float(pg.MediaBox[0]), float(pg.MediaBox[3]) - float(pg.MediaBox[1]))
+                for pg in p.pages]
+
+
+def test_render_pdf_as_images_keeps_the_physical_page_size():
+    """A4 portrait, A4 landscape and a /Rotate 90 page keep their DISPLAYED size (R5-1: the old 595 pt
+    width clamp shrank landscape/rotated pages to 595x420); only a truly oversized sheet is scaled."""
     pdf = pikepdf.Pdf.new()
     pdf.add_blank_page(page_size=(595, 842))
-    pdf.add_blank_page(page_size=(842, 595))  # wider than max_width_pt -> scaled to 595 wide
+    pdf.add_blank_page(page_size=(842, 595))
+    pdf.add_blank_page(page_size=(595, 842))
+    pdf.pages[2].obj["/Rotate"] = 90          # displayed 842 x 595
+    pdf.add_blank_page(page_size=(2000, 1000))  # long edge above the cap -> scaled, aspect kept
     buf = io.BytesIO()
     pdf.save(buf)
     for method in ("jpg", "jpg_color", "png"):
         out = cmp._render_pdf_as_images(buf.getvalue(), dpi=72, method=method)
-        with pikepdf.open(io.BytesIO(out)) as p:
-            assert len(p.pages) == 2
-            w1 = float(p.pages[1].MediaBox[2]) - float(p.pages[1].MediaBox[0])
-            h1 = float(p.pages[1].MediaBox[3]) - float(p.pages[1].MediaBox[1])
-        assert abs(w1 - 595.0) <= 0.01
-        assert abs(h1 - 595.0 * 595 / 842) <= 0.01
+        boxes = _page_boxes(out)
+        assert len(boxes) == 4
+        for got, want in zip(boxes, [(595, 842), (842, 595), (842, 595)]):
+            assert abs(got[0] - want[0]) <= 0.01 and abs(got[1] - want[1]) <= 0.01, (method, got, want)
+        cap = cmp.DEFAULT_CONFIG.max_long_edge_pt
+        assert abs(boxes[3][0] - cap) <= 0.01 and abs(boxes[3][1] - cap / 2) <= 0.01, boxes[3]
+
+
+def test_legacy_max_width_pt_is_still_honoured_when_set():
+    pdf = pikepdf.Pdf.new()
+    pdf.add_blank_page(page_size=(842, 595))
+    buf = io.BytesIO()
+    pdf.save(buf)
+    out = cmp._render_pdf_as_images(buf.getvalue(), dpi=72, method="jpg",
+                                    config=cmp.CompressionConfig(max_width_pt=595.0))
+    (w, h), = _page_boxes(out)
+    assert abs(w - 595.0) <= 0.01 and abs(h - 595.0 * 595 / 842) <= 0.01
 
 
 def test_compress_all_methods_survives_garbage_and_empty():

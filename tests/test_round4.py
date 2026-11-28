@@ -273,7 +273,12 @@ def test_ram_cap_unknown_ram_is_unchanged(monkeypatch):
     assert _limited(monkeypatch, [A4], 0) == 8
 
 
-def test_page_pixels_width_clamp():
-    assert C._page_pixels(1190, 842, 144, C.DEFAULT_CONFIG) == 1190 * 842
-    unclamped = C.CompressionConfig(max_width_pt=None)
-    assert C._page_pixels(1190, 842, 144, unclamped) == (1190 * 2) * (842 * 2)
+def test_page_pixels_default_keeps_the_physical_size():
+    # default config: a 1190x842 (A3 landscape) sheet is below the long-edge cap -> rendered at the full dpi
+    assert C.DEFAULT_CONFIG.max_width_pt is None
+    assert C._page_pixels(1190, 842, 144, C.DEFAULT_CONFIG) == (1190 * 2) * (842 * 2)
+    # the legacy width clamp still works when asked for: dpi 144 * 595/1190 = 72
+    legacy = C.CompressionConfig(max_width_pt=595.0)
+    assert C._page_pixels(1190, 842, 144, legacy) == 1190 * 842
+    # an oversized sheet (long edge 2480 = 2 x cap 1240) is rendered at half the dpi
+    assert C._page_pixels(2480, 1000, 144, C.DEFAULT_CONFIG) == 2480 * 1000

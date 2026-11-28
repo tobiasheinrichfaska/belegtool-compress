@@ -24,8 +24,15 @@ the host application. Origin: split out with its full history from DigitalerUnte
   **without** `.errors` - read `.errors` first. Page numbers in reasons are 1-based.
 - Worker count: `BELEG_WORKERS` is clamped to 64; for large documents the pool is further limited to half of the currently available RAM
   (`cpu.available_ram`, `cpu.workers_for_ram`; ~7 bytes per pixel of the largest page per worker; unknown RAM = no cap).
-- `CompressionConfig` centralises DPI, JPEG quality, PNG level, colour space, max width; `CompressionCancelled`
+- `CompressionConfig` centralises DPI, JPEG quality, PNG level, colour space and page scaling; `CompressionCancelled`
   is raised through the page loop when `cancel()` returns true.
+- **Page size is preserved.** The rendered variants keep each page's displayed physical size (A4/A3, landscape and `/Rotate 90`
+  pages included) and are rendered at the DPI you ask for. Only a truly oversized sheet - displayed long edge above
+  `CompressionConfig.max_long_edge_pt` (default 1240 pt, a little above A3; `None` = never) - is scaled down, aspect kept. The old
+  `max_width_pt` (default 595) shrank every landscape or rotated page to 595 x 420 pt (about 106 effective DPI at "150"); the field
+  is kept for compatibility but defaults to `None`. **Consequence for file size:** landscape/rotated pages now render at the full
+  DPI, so their variants are about 2-2.5x larger than before and more of them may no longer be smaller than the source (lower
+  the DPI in that case).
 - Large documents (>= 50 pages) rasterise on a capped, below-normal-priority thread pool (`cpu.py`:
   `worker_count`, `set_current_thread_below_normal`, `SystemCpuSampler`, RDP-aware caps, `BELEG_WORKERS` override).
   pdfium is not thread safe, so every rasterizer call runs under one process-wide **priority lock**; the pool

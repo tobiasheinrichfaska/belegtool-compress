@@ -205,9 +205,10 @@ def test_pixel_budget_clamps_like_the_oracle(monkeypatch):
     monkeypatch.setattr(pixels, "MAX_RENDER_PIXELS", 250_000)
     data = make_pdf([{"mediabox": [0, 0, 595, 14400]}])
     sizes = {}
+    unscaled = cpb.CompressionConfig(max_long_edge_pt=None)  # isolate the pixel budget from the long-edge cap
     for backend in ("pdfium", "pymupdf"):
         with raster.get_backend(backend).open(data) as s:
-            img, w, h = cpb._render_one_page(s, 0, 150, "jpg", cpb.DEFAULT_CONFIG, "L")
+            img, w, h = cpb._render_one_page(s, 0, 150, "jpg", unscaled, "L")
         with Image.open(io.BytesIO(img)) as im:
             assert im.width * im.height <= 250_000
             sizes[backend] = im.size

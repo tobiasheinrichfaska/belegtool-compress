@@ -101,7 +101,7 @@ def test_render_one_page_applies_the_pixel_budget():
             seen["dpi"] = dpi
             return Image.new("L", (4, 4))
 
-    C._render_one_page(Doc(), 0, 600, "jpg", C.CompressionConfig(max_width_pt=None), "L")
+    C._render_one_page(Doc(), 0, 600, "jpg", C.CompressionConfig(max_long_edge_pt=None), "L")
     assert 0.9 * 64e6 < (14400 * seen["dpi"] / 72) ** 2 <= 64e6
 
 

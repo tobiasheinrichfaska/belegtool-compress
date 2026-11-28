@@ -7,7 +7,7 @@ import io
 import logging
 import threading
 from dataclasses import dataclass
-from typing import Tuple
+from typing import Optional, Tuple
 from pypdf import PdfReader, PdfWriter
 import pikepdf
 
@@ -32,8 +32,12 @@ class CompressionConfig:
         png_compress_level: PNG deflate level (0–9).
         colorspace: Colorspace string.  "gray" = grayscale (smaller),
             "rgb" = colour (larger but faithful).
-        max_width_pt: Pages wider than this are scaled down to this width
-            before rendering.  Set to None to disable downscaling.
+        max_long_edge_pt: Pages whose displayed LONG edge exceeds this (default 1240 pt, a little above
+            A3) are scaled down, aspect kept, so the long edge equals it. A4/A3, landscape and /Rotate 90
+            pages keep their physical size; only truly oversized sheets shrink. None disables it.
+        max_width_pt: Legacy displayed-width clamp, kept for source compatibility and OFF by default
+            (None). When set, pages wider than this are scaled to this width in addition to the
+            long-edge cap (the old default of 595 shrank every landscape page to 595 x 420 pt).
         methods: Tuple of method keys tried by compress_all_methods.
     """
     dpi: int = 150
@@ -41,7 +45,8 @@ class CompressionConfig:
     jpeg_quality_color: int = 75  # colour JPEG ("jpg_color") — a touch higher
     png_compress_level: int = 6
     colorspace: str = "gray"
-    max_width_pt: float = 595.0   # A4 width in points
+    max_long_edge_pt: Optional[float] = 1240.0   # ~A3 long edge (1191 pt) + margin
+    max_width_pt: Optional[float] = None         # legacy width clamp (was 595.0), off by default
     # "jpg"/"png" render grayscale; "jpg_color" keeps colour; "pikepdf" is
     # structural-only (no re-render, colour preserved).
     methods: Tuple[str, ...] = ("jpg", "jpg_color", "png", "pikepdf")
@@ -234,12 +239,26 @@ def _contiguous_chunks(n: int, k: int):
 _BYTES_PER_PIXEL = 7
 
 
-def _page_pixels(page_w, page_h, dpi, config) -> float:
-    """Pixels of one page as _render_one_page will render it (width clamp + pixel budget)."""
-    dpi_rel = dpi
+def _page_scale(page_w, page_h, dpi, config):
+    """``(dpi_rel, target_w, target_h)`` for one page: the render DPI and the output page size in points.
+
+    The ONE place that decides how a page is scaled (used by ``_page_pixels`` and ``_render_one_page``): a page
+    whose displayed long edge exceeds ``config.max_long_edge_pt`` (or whose width exceeds the legacy
+    ``config.max_width_pt``) is shrunk, aspect kept; every other page keeps its physical size and the stated
+    DPI. The pixel budget (``capped_dpi_for_size``) is applied last."""
+    scale = 1.0
+    if config.max_long_edge_pt is not None and max(page_w, page_h) > config.max_long_edge_pt:
+        scale = config.max_long_edge_pt / max(page_w, page_h)
     if config.max_width_pt is not None and page_w > config.max_width_pt:
-        dpi_rel = max(1, int(dpi * config.max_width_pt / page_w))
+        scale = min(scale, config.max_width_pt / page_w)
+    dpi_rel = dpi if scale == 1.0 else max(1, int(dpi * scale))
     dpi_rel = capped_dpi_for_size(page_w, page_h, dpi_rel)
+    return dpi_rel, page_w * scale, page_h * scale
+
+
+def _page_pixels(page_w, page_h, dpi, config) -> float:
+    """Pixels of one page as _render_one_page will render it (page scaling + pixel budget)."""
+    dpi_rel, _w, _h = _page_scale(page_w, page_h, dpi, config)
     return (page_w * dpi_rel / 72.0) * (page_h * dpi_rel / 72.0)
 
 
@@ -262,18 +281,7 @@ def _render_one_page(doc, page_index, dpi, method, config, pil_mode):
     """Rasterize + encode a single page → (img_bytes, width, height). Pure: no shared state besides the
     rasterizer's own lock, so it is safe to run on a worker thread (with that thread's session ``doc``)."""
     page_w, page_h = doc.page_size(page_index)
-    if config.max_width_pt is not None and page_w > config.max_width_pt:
-        scale_factor = config.max_width_pt / page_w
-        dpi_rel = max(1, int(dpi * scale_factor))
-        target_width = config.max_width_pt
-        target_height = page_h * scale_factor
-    else:
-        dpi_rel = dpi
-        target_width = page_w
-        target_height = page_h
-    # Same per-page pixel budget as the host's preview renders (pixels.capped_dpi_for_size): the
-    # width clamp alone leaves the height unbounded against an oversized MediaBox.
-    dpi_rel = capped_dpi_for_size(page_w, page_h, dpi_rel)
+    dpi_rel, target_width, target_height = _page_scale(page_w, page_h, dpi, config)
     image = doc.render(page_index, dpi_rel, gray=(pil_mode == "L"))
     buf = io.BytesIO()
     if method in ("jpg", "jpg_color"):
@@ -318,7 +326,7 @@ def _render_pdf_as_images(
 
     Greyscale for "jpg"/"png"; colour (RGB) for "jpg_color".
 
-    Pages wider than config.max_width_pt are scaled down to that width.
+    Pages whose long edge exceeds config.max_long_edge_pt are scaled down to it (see ``_page_scale``).
     The colorspace, JPEG quality, and PNG compression level are taken from
     ``config`` so that all magic numbers are centralised in CompressionConfig.
     """
