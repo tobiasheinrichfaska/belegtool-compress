@@ -23,8 +23,11 @@ from __future__ import annotations
 
 import os
 import sys
+import logging
 import threading
 from typing import Callable, Mapping, Optional
+
+logger = logging.getLogger("belegtool_compress")
 
 IS_WINDOWS = sys.platform == "win32"
 
@@ -68,8 +71,14 @@ def worker_count(
     Always at least 1 (so a single-core box still makes progress).
     """
     override = env.get("BELEG_WORKERS", "").strip()
-    if override.isdigit() and int(override) >= 1:
-        return int(override)
+    if override:
+        if override.isascii() and override.isdigit():
+            try:
+                if int(override) >= 1:
+                    return int(override)
+            except ValueError:  # pragma: no cover - defensive
+                pass
+        logger.warning("BELEG_WORKERS=%r ignoriert (erwartet: positive ganze Zahl)", override)
     cores = cpu_count if cpu_count is not None else (os.cpu_count() or 2)
     cap = CAP_REMOTE if (is_remote_session() if remote is None else remote) else CAP_LOCAL
     return max(1, min(cap, cores - 1))

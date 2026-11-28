@@ -9,6 +9,7 @@ Public surface: ``compress_all_methods``, ``compress_pdf_bytes``, ``CompressionC
 from belegtool_compress.compress import (  # noqa: F401
     DEFAULT_CONFIG,
     CompressionCancelled,
+    CompressionFailed,
     CompressionConfig,
     compress_all_methods,
     compress_pdf_bytes,
@@ -16,4 +17,4 @@ from belegtool_compress.compress import (  # noqa: F401
     reencode_pdf_structure,
 )
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"

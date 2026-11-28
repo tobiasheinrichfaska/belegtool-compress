@@ -12,6 +12,10 @@ the host application. Origin: split out with its full history from DigitalerUnte
 
 - `compress_all_methods(pdf_bytes, dpi, config, cancel)` -> `{method: bytes}`, only candidates smaller than the
   input and with an **unchanged page count** (a variant that lost a page is never offered), smallest first.
+- `compress_all_methods(..., strict=True)` (default `False`, behaviour unchanged) raises `CompressionFailed` when the source
+  is unreadable or every render-based method errored / lost pages, so a **failed** run can be told apart from a run that
+  simply found **nothing smaller** (still `{}`). Partial failure is a normal result; the structural `pikepdf` method
+  never counts as failed. Hosts should not persist a "no gain" verdict on `CompressionFailed`.
 - `CompressionConfig` centralises DPI, JPEG quality, PNG level, colour space, max width; `CompressionCancelled`
   is raised through the page loop when `cancel()` returns true.
 - Large documents (>= 50 pages) rasterise on a capped, below-normal-priority thread pool (`cpu.py`:

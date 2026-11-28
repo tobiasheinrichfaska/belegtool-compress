@@ -87,11 +87,18 @@ class CompressionCancelled(Exception):
     (split/deleted/merged), so the (wasted) work stops instead of running on."""
 
 
+class CompressionFailed(RuntimeError):
+    """Compression could not run (source unreadable, or every render method errored).
+
+    Distinct from "nothing smaller": see ``compress_all_methods(strict=True)``."""
+
+
 def compress_all_methods(
     input_bytes: bytes,
     dpi: int = DEFAULT_CONFIG.dpi,
     config: CompressionConfig = DEFAULT_CONFIG,
     cancel=None,
+    strict: bool = False,
 ) -> dict:
     """Run every available compression method and return {method_name: bytes}.
 
@@ -101,14 +108,23 @@ def compress_all_methods(
     The set of methods tried is taken from ``config.methods``; defaults are
     ("jpg", "jpg_color", "png", "pikepdf"). ``cancel`` is an optional predicate checked between
     methods and per page; if it returns True, ``CompressionCancelled`` is raised.
+
+    ``strict`` (default False = historic behaviour: failures log and yield ``{}``): with ``strict=True``
+    ``CompressionFailed`` is raised when the source is unreadable or when EVERY render-based method
+    errored / was dropped for losing pages, so callers can tell "failed" from "nothing smaller"
+    (which still returns ``{}``). Partial failure (some method worked) is a normal result. The
+    structural ``pikepdf`` method never counts as a failure (it falls back to the input on error).
     """
     candidates = {}
+    attempted = failed = 0
     # Source page count, for the truncation guard below. If even counting fails,
     # the input is too broken to compress safely — offer nothing.
     try:
         n_pages = _strict_page_count(input_bytes)
     except Exception as e:
         logger.warning("Kompression übersprungen (Quelle nicht lesbar): %s", e)
+        if strict:
+            raise CompressionFailed(f"Quelle nicht lesbar: {e}") from e
         return {}
     if n_pages == 0:
         return {}  # nothing to compress (a page-less document is never "smaller")
@@ -116,6 +132,8 @@ def compress_all_methods(
     for method in config.methods:
         if cancel is not None and cancel():
             raise CompressionCancelled()
+        if method != "pikepdf":
+            attempted += 1
         try:
             if method == "pikepdf":
                 result = recompress_with_pikepdf(input_bytes)
@@ -131,6 +149,7 @@ def compress_all_methods(
             if n_out != n_pages:
                 logger.warning("Kompression '%s' verworfen: %d statt %d Seiten",
                                method, n_out, n_pages)
+                failed += 1
                 continue
             if len(result) < len(input_bytes):
                 candidates[method] = result
@@ -138,7 +157,11 @@ def compress_all_methods(
             raise
         except Exception as e:
             logger.warning("Kompression '%s' fehlgeschlagen: %s", method, e)
+            if method != "pikepdf":
+                failed += 1
 
+    if strict and attempted and failed == attempted:
+        raise CompressionFailed(f"alle {attempted} Render-Methoden sind fehlgeschlagen")
     return dict(sorted(candidates.items(), key=lambda kv: len(kv[1])))
 
 
@@ -261,8 +284,8 @@ def _render_pdf_as_images(
                    for ch in chunks]
         try:
             for fut in futures:
-                rendered.extend(fut.result())  # CompressionCancelled propagates here
-        except CompressionCancelled:
+                rendered.extend(fut.result())  # CompressionCancelled / chunk errors propagate here
+        except BaseException:
             for f in futures:
                 f.cancel()  # stop siblings that haven't started instead of letting them run on
             raise
