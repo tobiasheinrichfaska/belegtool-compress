@@ -112,17 +112,22 @@ def test_cancellation_propagates_from_parallel_branch(monkeypatch):
     started = []
     orig = C._render_chunk
 
-    def slow_or_cancel(input_bytes, indices, *args, **kwargs):
+    def slow_or_cancel(input_bytes, indices, dpi, method, config, pil_mode, cancel=None, page_errors=None):
         started.append(tuple(indices[:1]))
-        # the first chunk cancels immediately; later chunks would sleep long
+        # the first chunk cancels immediately; later chunks would run long but stop at their next
+        # page boundary once a sibling failed (per-call stop event, R4-1)
         if indices and indices[0] == 0:
             raise C.CompressionCancelled()
-        time.sleep(2)  # if a sibling were awaited to completion the test would block
-        return orig(input_bytes, indices, *args, **kwargs)
+        deadline = time.time() + 2
+        while time.time() < deadline:  # if siblings ignored the stop signal the test would block
+            if cancel is not None and cancel():
+                raise C.CompressionCancelled()
+            time.sleep(0.005)
+        return orig(input_bytes, indices, dpi, method, config, pil_mode, cancel, page_errors)
 
     monkeypatch.setattr(C, "_render_chunk", slow_or_cancel)
 
     t0 = time.time()
     with pytest.raises(C.CompressionCancelled):
         C._render_pdf_as_images(data, dpi=100, method="jpg")
-    assert time.time() - t0 < 1.5  # propagated promptly; siblings not awaited
+    assert time.time() - t0 < 1.5  # propagated promptly; siblings stopped by the stop event

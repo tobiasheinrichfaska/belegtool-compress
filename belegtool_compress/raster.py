@@ -223,7 +223,7 @@ class _PdfiumSession:
             try:
                 w, h = page.get_size()
                 if (w * scale) * (h * scale) > MAX_BITMAP_PIXELS:
-                    raise RasterError(f"Seite {index} bei {dpi:g} DPI zu groß "
+                    raise RasterError(f"Seite {index + 1} bei {dpi:g} DPI zu groß "
                                       f"({w * scale:.0f}x{h * scale:.0f} px)")
                 bitmap = page.render(scale=scale, rotation=0, grayscale=False,
                                      fill_color=(255, 255, 255, 255),
@@ -235,7 +235,7 @@ class _PdfiumSession:
         except RasterError:
             raise
         except Exception as e:
-            raise RasterError(f"Seite {index} nicht renderbar: {e}") from e
+            raise RasterError(f"Seite {index + 1} nicht renderbar: {e}") from e
         finally:
             PDFIUM_LOCK.release()
         # to_pil() already yields an owned RGB image for our (white-filled) render; converting RGB->RGB

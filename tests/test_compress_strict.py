@@ -123,9 +123,13 @@ def test_worker_count_valid_override():
 def test_pool_path_cancels_siblings_on_chunk_error(monkeypatch):
     cancelled = []
 
-    class Fut:
+    import concurrent.futures
+
+    class Fut(concurrent.futures.Future):
         def __init__(self, i):
+            super().__init__()
             self.i = i
+            self.set_result([])  # real Future (the code waits on the futures after cancelling)
 
         def result(self):
             if self.i == 0:

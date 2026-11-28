@@ -18,9 +18,10 @@ the host application. Origin: split out with its full history from DigitalerUnte
   structural `pikepdf` method never counts as failed. Hosts should not persist a "no gain" verdict on `CompressionFailed`.
 - The result is a `CandidateSet` (a `dict` subclass: `==`, `json`, `pickle` behave like a plain dict) whose `.errors = {method: reason}`
   lists every render-based method that failed or lost pages - also when other methods produced candidates (reason = the page-level
-  cause, e.g. `1 statt 2 Seiten (Seite 1 bei 1 DPI zu gross ...)`). `.errors` is `{}` when all methods worked **and** for an unreadable
+  cause, e.g. `1 statt 2 Seiten (Seite 2 bei 1 DPI zu gross ...)`). `.errors` is `{}` when all methods worked **and** for an unreadable
   source (no method ran; `strict=True` raises `CompressionFailed` there). Do not persist a "nothing smaller" verdict from a set with
-  non-empty `.errors`.
+  non-empty `.errors`. Copy with `.copy()` / `copy.copy()` (keeps `.errors`); `dict(r)`, `{**r}` and `r | {}` return a plain dict
+  **without** `.errors` - read `.errors` first. Page numbers in reasons are 1-based.
 - Worker count: `BELEG_WORKERS` is clamped to 64; for large documents the pool is further limited to half of the currently available RAM
   (`cpu.available_ram`, `cpu.workers_for_ram`; ~7 bytes per pixel of the largest page per worker; unknown RAM = no cap).
 - `CompressionConfig` centralises DPI, JPEG quality, PNG level, colour space, max width; `CompressionCancelled`

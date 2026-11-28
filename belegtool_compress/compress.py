@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # SPDX-FileCopyrightText: Copyright (C) 2026 Tobias Heinrich
 from PIL import Image
+import concurrent.futures
 import hashlib
 import io
 import logging
@@ -106,7 +107,11 @@ class CandidateSet(dict):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        self.errors = {}
+        self.errors = dict(args[0].errors) if args and isinstance(args[0], CandidateSet) else {}
+
+    def copy(self):
+        """A shallow copy that keeps (a copy of) ``.errors``; ``dict(r)``/``{**r}``/``r | {}`` return a plain dict."""
+        return CandidateSet(self)
 
 
 def compress_all_methods(
@@ -295,7 +300,7 @@ def _render_chunk(input_bytes, indices, dpi, method, config, pil_mode, cancel=No
             except CompressionCancelled:
                 raise
             except Exception as e:
-                logger.warning("Fehler bei Seite %d: %s", page_index, e)
+                logger.warning("Fehler bei Seite %d: %s", page_index + 1, e)
                 if page_errors is not None:  # (page, text); the caller reports the lowest page
                     page_errors.append((page_index, str(e) or type(e).__name__))
     return out
@@ -336,14 +341,18 @@ def _render_pdf_as_images(
         pool = _get_compress_pool()
         chunks = _contiguous_chunks(n_pages, workers)
         rendered = []
-        futures = [pool.submit(_render_chunk, input_bytes, ch, dpi, method, config, pil_mode, cancel, page_errors)
+        stop = threading.Event()  # per call: tells running sibling chunks to stop at their next page
+        cancel_all = (lambda: stop.is_set() or cancel()) if cancel is not None else stop.is_set
+        futures = [pool.submit(_render_chunk, input_bytes, ch, dpi, method, config, pil_mode, cancel_all, page_errors)
                    for ch in chunks]
         try:
             for fut in futures:
                 rendered.extend(fut.result())  # CompressionCancelled / chunk errors propagate here
         except BaseException:
+            stop.set()
             for f in futures:
                 f.cancel()  # stop siblings that haven't started instead of letting them run on
+            concurrent.futures.wait(futures)  # running siblings exit at their next page boundary
             raise
 
     # assemble sequentially in page order → byte-identical to the old serial path
