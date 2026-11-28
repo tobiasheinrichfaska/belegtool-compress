@@ -36,3 +36,23 @@ jobs:
           python -m pip install --force-reinstall --no-deps dist-wheel/*.whl
           cd "$RUNNER_TEMP"
           python -W error -I -c "import belegtool_compress as p; print(p.__file__); assert 'site-packages' in p.__file__.replace(chr(92), '/'); assert p.__all__"
+
+  floors:
+    # The declared dependency floors (pyproject.toml) must actually work: pin the minimums, run the suite.
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Install the dependency floors
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install "pypdfium2==5.15.2" "Pillow==10.3.0" "pikepdf==8.7.0" "pypdf==4.0.0"
+          python -m pip install -e .[dev]
+      - name: Verify the floors are what is installed
+        run: |
+          python -c "import importlib.metadata as m; v={n: m.version(n) for n in ('pypdfium2','Pillow','pikepdf','pypdf')}; print(v); assert v == {'pypdfium2': '5.15.2', 'Pillow': '10.3.0', 'pikepdf': '8.7.0', 'pypdf': '4.0.0'}, v"
+      - name: Tests
+        run: python -W error -m pytest

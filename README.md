@@ -38,6 +38,9 @@ the host application. Origin: split out with its full history from DigitalerUnte
   is kept for compatibility but defaults to `None`. **Consequence for file size:** landscape/rotated pages now render at the full
   DPI, so their variants are about 2x larger than before for A4 landscape and up to 4x for A3-sized sheets and more of them may no longer be smaller than the source (lower
   the DPI in that case).
+- **Hostile page boxes (accepted risk).** The per-page pixel budget has a floor of 1 DPI, so a deliberately hostile MediaBox far beyond the PDF
+  limit of 14400 pt (above ~4.6e5 pt per side) can still be rendered at up to ~190 MP (the backend's 256 MP hard cap applies) before the
+  page fails cleanly (`CompressionFailed` with `strict=True`). Do not feed untrusted PDFs to an unsandboxed process with little RAM.
 - Large documents (>= 50 pages) rasterise on a capped, below-normal-priority thread pool (`cpu.py`:
   `worker_count`, `set_current_thread_below_normal`, `SystemCpuSampler`, RDP-aware caps, `BELEG_WORKERS` override).
   pdfium is not thread safe, so every rasterizer call runs under one process-wide **priority lock**; the pool

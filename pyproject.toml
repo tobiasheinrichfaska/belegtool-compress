@@ -11,7 +11,9 @@ requires-python = ">=3.12"
 license = "AGPL-3.0-or-later"
 license-files = ["LICENSE", "COPYING"]
 # Rasterizing: pypdfium2 (BSD-3-Clause / Apache-2.0, bundled pdfium). PyMuPDF (AGPL) is only the optional test oracle.
-dependencies = ["pypdfium2>=5,<6", "Pillow", "pikepdf", "pypdf"]
+# Floors = the oldest versions the full suite was run against (CI job "floors"); verified at the floors on Python 3.12 ONLY
+# (3.13/3.14 need newer pikepdf/Pillow wheels anyway). Older probes failed: Pillow 10.1 (RGB -> I;16), pypdfium2 5.0 (parity tolerance).
+dependencies = ["pypdfium2>=5.15,<6", "Pillow>=10.3", "pikepdf>=8.7", "pypdf>=4.0"]
 
 [project.optional-dependencies]
 oracle = ["PyMuPDF", "numpy"]          # parity oracle + fixture generator for the tests (AGPL-3.0 / Artifex; not a runtime dependency)
