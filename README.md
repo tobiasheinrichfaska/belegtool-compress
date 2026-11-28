@@ -10,7 +10,7 @@ the host application. Origin: split out with its full history from DigitalerUnte
 
 ## What it does
 
-- `compress_all_methods(pdf_bytes, dpi, config, cancel)` -> `{method: bytes}`, only candidates smaller than the
+- `compress_all_methods(input_bytes, dpi, config, cancel)` -> `{method: bytes}`, only candidates smaller than the
   input and with an **unchanged page count** (a variant that lost a page is never offered), smallest first.
 - `compress_all_methods(..., strict=True)` (default `False`, behaviour unchanged) returns any non-empty candidate set (`pikepdf` included) and raises `CompressionFailed`
   (`.errors = {method: reason}`) when the source is unreadable, or there is **no candidate** and a render-based method errored /
@@ -22,19 +22,21 @@ the host application. Origin: split out with its full history from DigitalerUnte
   source (no method ran; `strict=True` raises `CompressionFailed` there). Do not persist a "nothing smaller" verdict from a set with
   non-empty `.errors`. Copy with `.copy()` / `copy.copy()` (keeps `.errors`); `dict(r)`, `{**r}` and `r | {}` return a plain dict
   **without** `.errors` - read `.errors` first. Page numbers in reasons are 1-based.
-- Input validation: an unknown method in `config.methods` (or `compress_pdf_bytes(method=...)`) and `dpi <= 0` raise `ValueError`
-  before anything is rendered. `compress_pdf_bytes` returns input that cannot be rasterized (empty, garbage, password protected,
-  zero pages) unchanged, as its docstring promises; a non-`bytes` argument is still a `TypeError`.
+- Input validation: an unknown method in `config.methods` (or `compress_pdf_bytes(method=...)`) and a `dpi` that is not a finite number
+  > 0 raise `ValueError` before anything is rendered; so does an invalid `CompressionConfig` (non-positive or non-finite `max_long_edge_pt` /
+  `max_width_pt`, JPEG quality outside 1-100, PNG level outside -1..9, a colour space other than `gray`/`rgb`, `methods` that is not a
+  tuple/list of known names) - at construction. `compress_pdf_bytes` returns input that cannot be rasterized (empty, garbage, password protected,
+  zero pages) unchanged, as its docstring promises; a non-bytes-like argument (not `bytes`/`bytearray`/`memoryview`) is a `TypeError`.
 - Worker count: `BELEG_WORKERS` is clamped to 64; for large documents the pool is further limited to half of the currently available RAM
   (`cpu.available_ram`, `cpu.workers_for_ram`; ~7 bytes per pixel of the largest page per worker; unknown RAM = no cap).
-- `CompressionConfig` centralises DPI, JPEG quality, PNG level, colour space and page scaling; `CompressionCancelled`
+- `CompressionConfig` centralises DPI (the default of `compress_all_methods(dpi=None)`; an explicit `dpi=` wins), JPEG quality, PNG level, colour space and page scaling; `CompressionCancelled`
   is raised through the page loop when `cancel()` returns true.
 - **Page size is preserved.** The rendered variants keep each page's displayed physical size (A4/A3, landscape and `/Rotate 90`
   pages included) and are rendered at the DPI you ask for. Only a truly oversized sheet - displayed long edge above
   `CompressionConfig.max_long_edge_pt` (default 1240 pt, a little above A3; `None` = never) - is scaled down, aspect kept. The old
   `max_width_pt` (default 595) shrank every landscape or rotated page to 595 x 420 pt (about 106 effective DPI at "150"); the field
   is kept for compatibility but defaults to `None`. **Consequence for file size:** landscape/rotated pages now render at the full
-  DPI, so their variants are about 2-2.5x larger than before and more of them may no longer be smaller than the source (lower
+  DPI, so their variants are about 2x larger than before for A4 landscape and up to 4x for A3-sized sheets and more of them may no longer be smaller than the source (lower
   the DPI in that case).
 - Large documents (>= 50 pages) rasterise on a capped, below-normal-priority thread pool (`cpu.py`:
   `worker_count`, `set_current_thread_below_normal`, `SystemCpuSampler`, RDP-aware caps, `BELEG_WORKERS` override).
@@ -56,11 +58,11 @@ the host application. Origin: split out with its full history from DigitalerUnte
 
 | Name | What |
 |---|---|
-| `compress_all_methods(pdf_bytes, dpi, config, cancel, strict)` | all methods -> `CandidateSet` `{method: bytes}`, smallest first |
+| `compress_all_methods(input_bytes, dpi, config, cancel, strict)` | all methods -> `CandidateSet` `{method: bytes}`, smallest first |
 | `CandidateSet` | `dict` subclass with `.errors = {method: reason}` |
 | `CompressionConfig`, `DEFAULT_CONFIG` | DPI, JPEG quality, PNG level, colour space, `max_long_edge_pt`, methods |
 | `CompressionFailed`, `CompressionCancelled` | failed run (`strict=True`, `.errors`) / cooperative cancel |
-| `compress_pdf_bytes(pdf_bytes, dpi, method)` | one render method, never worse than the input (`ValueError` for a bad method / dpi) |
+| `compress_pdf_bytes(input_bytes, dpi, method)` | one render method, never worse than the input (`ValueError` for a bad method / dpi) |
 | `reencode_pdf_structure`, `recompress_with_pikepdf` | structural helpers (return their input on error) |
 | `raster.open_pdf(bytes)` -> `page_count` / `page_size(i)` / `render(i, dpi, gray)`, `RasterError` | the rasterizer port (pdfium) |
 | `pdfinfo.page_count(data)`, `pdfinfo.page_dims(data)` | page count and displayed page sizes via pikepdf, no rendering; `/Rotate` that is no multiple of 90 is truncated like pdfium (45 -> 0, 135 -> 90) |

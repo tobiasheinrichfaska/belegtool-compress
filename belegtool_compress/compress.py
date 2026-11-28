@@ -24,6 +24,12 @@ RENDER_METHODS = ("jpg", "jpg_color", "png")
 ALL_METHODS = RENDER_METHODS + ("pikepdf",)
 
 
+def _check_input(data) -> None:
+    """Programmer error: the PDF must be bytes-like (``bytes``/``bytearray``/``memoryview``)."""
+    if not isinstance(data, (bytes, bytearray, memoryview)):
+        raise TypeError(f"PDF-Daten muessen bytes sein, nicht {type(data).__name__}")
+
+
 def _check_dpi(dpi) -> None:
     """``dpi`` must be a finite real number > 0 (numpy scalars included; bool, NaN, inf, strings are refused)."""
     try:
@@ -117,6 +123,7 @@ def compress_pdf_bytes(input_bytes: bytes, dpi: int = 150, method: str = "jpg") 
     An unknown method or ``dpi <= 0`` raises ``ValueError`` before anything is rendered; input that cannot be
     rasterized (empty, garbage, password protected, zero pages) is returned unchanged.
     """
+    _check_input(input_bytes)
     if method not in RENDER_METHODS:
         raise ValueError(f"Unbekannte Komprimierungsmethode: {method!r} (erlaubt: {', '.join(RENDER_METHODS)})")
     _check_dpi(dpi)
@@ -207,6 +214,7 @@ def compress_all_methods(
     The result is a ``dict`` subclass (:class:`CandidateSet`): ``.errors`` carries the per-method reasons
     (the first per-page exception text included) even when other methods produced candidates.
     """
+    _check_input(input_bytes)
     dpi = config.dpi if dpi is None else dpi
     _check_dpi(dpi)
     for method in config.methods:
