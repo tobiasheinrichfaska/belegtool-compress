@@ -335,3 +335,10 @@ def test_units_warned_is_bounded(monkeypatch):
         with raster.open_pdf(raw, user_units=(1.0 + i, 2.0)):
             pass
     assert len(raster._UNITS_WARNED) == raster._UNITS_WARNED_MAX
+
+
+def test_units_warned_key_holds_units_tuple(monkeypatch):
+    monkeypatch.setattr(raster, "_UNITS_WARNED", type(raster._UNITS_WARNED)())
+    with raster.open_pdf(make_pdf(), user_units=(2.0, 3.0)):
+        pass
+    assert (2, 1, (2.0, 3.0)) in raster._UNITS_WARNED

@@ -120,7 +120,10 @@ def _page_size(page_obj) -> Tuple[float, float]:
 
 
 def page_dims(data: Union[bytes, io.BytesIO, None]) -> List[Tuple[float, float]]:
-    """``(width, height)`` in points for every page (as displayed: rotation applied)."""
+    """``(width, height)`` in points for every page (as displayed: rotation applied).
+
+    ``/Rotate`` values that are not multiples of 90 are outside the PDF spec and may round differently than pdfium.
+    """
     raw = _raw(data)
     if not raw:
         return []

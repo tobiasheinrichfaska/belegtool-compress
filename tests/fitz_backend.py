@@ -33,7 +33,7 @@ class _FitzSession:
             raise IndexError(index)
         pix = self._doc[index].get_pixmap(dpi=int(dpi), colorspace=fitz.csRGB)
         img = Image.open(io.BytesIO(pix.tobytes("ppm"))).convert("RGB")
-        # luminance oracle: MuPDF's own csGRAY brightens saturated colours (docs/pdfium-spike.md)
+        # luminance oracle: MuPDF's own csGRAY brightens saturated colours (see docs/pdfium-spike.md in the main (belegtool) repository)
         return img.convert("L") if gray else img
 
     def close(self):

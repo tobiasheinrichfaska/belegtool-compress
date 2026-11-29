@@ -349,7 +349,8 @@ def _render_pdf_as_images(
 
     # rasterize+encode every page (the slow part) — across workers when it pays off
     workers = min(cpu.worker_count(), max(1, n_pages))
-    if workers <= 1 or n_pages < _PARALLEL_MIN_PAGES:
+    # A thread holding a foreground session must not wait on pool workers (they would queue behind it).
+    if workers <= 1 or n_pages < _PARALLEL_MIN_PAGES or raster.current_thread_holds_foreground():
         rendered = _render_chunk(input_bytes, range(n_pages), dpi, method, config, pil_mode, cancel, user_units)
     else:
         pool = _get_compress_pool()

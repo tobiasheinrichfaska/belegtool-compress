@@ -11,7 +11,7 @@ see this small interface::
         doc.page_size(i)                        # (w, h) in points, as displayed (rotation/CropBox/UserUnit)
         doc.render(i, dpi, gray=False)          # PIL image, white background, annotations + form fields drawn
 
-Measured parity with PyMuPDF and the decisions behind the details below: ``docs/pdfium-spike.md``.
+Measured parity with PyMuPDF and the decisions behind the details below: ``docs/pdfium-spike.md`` in the main (belegtool) repository.
 
 * **Thread safety.** pdfium is NOT thread safe. Every pdfium call (open, size, render, close) runs under one
   process-wide ``PriorityLock``. Foreground requests (an interactive preview page) overtake queued background
@@ -121,6 +121,12 @@ class PriorityLock:
 
 PDFIUM_LOCK = PriorityLock()
 
+
+def current_thread_holds_foreground() -> bool:
+    """True if the calling thread currently holds an open foreground raster session. Work handed to other
+    threads would not inherit that ownership and could wait forever on foreground priority."""
+    return PDFIUM_LOCK._held_cell()[0] > 0
+
 # Documents whose session was garbage-collected while PDFIUM_LOCK was busy. They are parked here (not freed
 # unlocked by pypdfium2's finalizer) and closed under PDFIUM_LOCK by the next session acquire/close/__del__.
 _DEFERRED_LOCK = threading.Lock()
@@ -212,7 +218,7 @@ class _PdfiumSession:
         1.0 (``_unit``), and the mismatch is logged once per (units, count) pair, not once per worker session."""
         if not self._units or len(self._units) == self._count:
             return
-        key = (len(self._units), self._count, hash(tuple(self._units)))
+        key = (len(self._units), self._count, tuple(self._units))
         with _UNITS_WARN_LOCK:
             if key in _UNITS_WARNED:
                 return

@@ -46,6 +46,7 @@ Dependencies: pypdfium2, Pillow, pikepdf, pypdf.
   **no time or total-work cap**.
 - The structural pass (`recompress_flate`) costs time linearly in the inflated size of the streams, so a small
   file can still expand into a large amount of work.
+- Background compression is deliberately starved while any foreground raster session is open in another thread (priority contract); callers needing a bound should run with their own timeout or the `cancel` callback.
 - Callers that process untrusted PDFs must enforce their own page and time budgets (for example, run each job with a timeout or in a subprocess, and cancel via the `cancel` callback).
 
 ## Licensing note - rasterizer
