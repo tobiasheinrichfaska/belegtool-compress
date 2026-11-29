@@ -5,6 +5,8 @@ holds ``_cv`` was only applied by the next lock operation of anybody)."""
 import gc
 import threading
 
+import pytest
+
 from belegtool_compress import raster
 from synth import make_pdf
 
@@ -31,6 +33,7 @@ def _unstick(lock) -> None:
 
 # --------------------------------------------------------------------------- R11-1: no lost wake-up
 
+@pytest.mark.usefixtures("no_auto_gc")
 def test_gc_finalizing_a_leaked_session_right_before_the_wait_does_not_strand_the_waiter(monkeypatch):
     """R11-1: the GC finalizes the leaked foreground session on the waiter's own thread while it holds ``_cv``
     right before ``wait()``: the leave is only queued. The wait loop used to sleep without ever draining it."""

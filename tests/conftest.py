@@ -15,3 +15,18 @@ def pytest_collection_modifyitems(config, items):
     for item in items:
         if item.get_closest_marker("timeout") is None:
             item.add_marker(pytest.mark.timeout(DEFAULT_TIMEOUT_S))
+
+
+@pytest.fixture
+def no_auto_gc():
+    """R12-1: a test that leaks a CYCLIC session and then asserts on the state before its own ``gc.collect()`` must not
+    race the automatic collector (an allocation-count threshold can finalize the cycle at any allocation in between;
+    seen as ~2 % flakes under load). Disable the automatic GC for the test; explicit ``gc.collect()`` still works."""
+    import gc
+    was_enabled = gc.isenabled()
+    gc.disable()
+    try:
+        yield
+    finally:
+        if was_enabled:
+            gc.enable()

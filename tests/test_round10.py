@@ -83,6 +83,7 @@ def _gc_inside_critical_section(lock, when):
     lock._drain_locked = drain
 
 
+@pytest.mark.usefixtures("no_auto_gc")
 @pytest.mark.parametrize("when", ["before", "after"])
 @pytest.mark.parametrize("op", ["acquire", "release", "enter", "leave"])
 def test_gc_finalizing_a_leaked_session_inside_the_lock_does_not_deadlock(monkeypatch, when, op):
@@ -114,6 +115,7 @@ def test_gc_finalizing_a_leaked_session_inside_the_lock_does_not_deadlock(monkey
     assert not lock._pending
 
 
+@pytest.mark.usefixtures("no_auto_gc")
 def test_finalized_foreground_session_wakes_a_waiting_background_acquirer(monkeypatch):
     lock = raster.PriorityLock()
     monkeypatch.setattr(raster, "PDFIUM_LOCK", lock)
@@ -134,6 +136,7 @@ def test_finalized_foreground_session_wakes_a_waiting_background_acquirer(monkey
     assert lock._fg_waiting == 0
 
 
+@pytest.mark.usefixtures("no_auto_gc")
 def test_finalizing_a_leaked_session_outside_a_critical_section_releases_it_at_once(monkeypatch):
     lock = raster.PriorityLock()
     monkeypatch.setattr(raster, "PDFIUM_LOCK", lock)
