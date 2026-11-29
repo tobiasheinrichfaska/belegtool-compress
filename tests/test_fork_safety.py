@@ -112,6 +112,7 @@ def test_child_does_not_block_on_a_lock_the_parent_held_at_fork():
             raster.PDFIUM_LOCK.foreground_enter()
             raster.PDFIUM_LOCK.foreground_leave()
             raster._user_units(b"%PDF-1.4 UserUnit")
+            cpu.default_sampler._reader = lambda: (1, 2, 3)  # the Linux reader returns before taking the lock
             cpu.default_sampler.load()
 
         assert _run_in_child(child) == 0, "child hung (None) or failed"
