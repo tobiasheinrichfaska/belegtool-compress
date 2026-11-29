@@ -76,6 +76,7 @@ def test_a_matched_leave_after_an_unmatched_one_is_still_counted():
 # --------------------------------------------------------------------------- R12-3: documented leak behaviour
 
 def _spy_close_calls(monkeypatch):
+    gc.collect()  # garbage of EARLIER tests (leaked cyclic sessions) must be finalized before the spy counts anything
     """Record whether the lock is busy at every pdfium ``FPDF_CloseDocument`` (the call both ``close()`` and pypdfium2's
     garbage-collection finalizer end in; it is looked up when the document is opened, so patch before opening)."""
     import pypdfium2._helpers.document as pdoc
@@ -90,6 +91,7 @@ def _spy_close_calls(monkeypatch):
     return calls
 
 
+@pytest.mark.usefixtures("no_auto_gc")
 def test_an_explicitly_closed_session_closes_its_document_under_the_lock(monkeypatch):
     """The documented contract: ``close()`` / ``with`` run the pdfium close under ``PDFIUM_LOCK``."""
     calls = _spy_close_calls(monkeypatch)
@@ -99,6 +101,7 @@ def test_an_explicitly_closed_session_closes_its_document_under_the_lock(monkeyp
     assert raster.PDFIUM_LOCK._fg_waiting == 0
 
 
+@pytest.mark.usefixtures("no_auto_gc")
 def test_a_leaked_session_is_still_cleaned_up_by_the_gc(monkeypatch):
     """The documented limit (see the module docstring): a LEAKED session releases its foreground registration at once
     and its document is closed by pypdfium2's finalizer (not necessarily under the lock) - nothing is left behind."""
