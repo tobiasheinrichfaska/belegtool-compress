@@ -1,0 +1,4 @@
+# The sdist ships the test suite, so it must ship everything the suite needs (conftest, helpers, fixtures).
+include CONTRIBUTING.md
+graft tests
+global-exclude __pycache__ *.py[cod]

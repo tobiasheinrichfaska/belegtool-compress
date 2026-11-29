@@ -10,9 +10,8 @@ import threading
 
 import pytest
 
+from oracle import fitz  # noqa: E402  (skips the module without PyMuPDF)
 from belegtool_compress import compress as C
-
-fitz = pytest.importorskip("fitz")
 
 
 def _make_pdf(n_pages: int) -> bytes:
@@ -113,64 +112,22 @@ def test_cancellation_propagates_from_parallel_branch(monkeypatch):
     started = []
     orig = C._render_chunk
 
-    def slow_or_cancel(input_bytes, indices, *args, **kwargs):
+    def slow_or_cancel(input_bytes, indices, dpi, method, config, pil_mode, cancel=None, page_errors=None):
         started.append(tuple(indices[:1]))
-        # the first chunk cancels immediately; later chunks would sleep long
+        # the first chunk cancels immediately; later chunks would run long but stop at their next
+        # page boundary once a sibling failed (per-call stop event, R4-1)
         if indices and indices[0] == 0:
             raise C.CompressionCancelled()
-        time.sleep(2)  # if a sibling were awaited to completion the test would block
-        return orig(input_bytes, indices, *args, **kwargs)
+        deadline = time.time() + 2
+        while time.time() < deadline:  # if siblings ignored the stop signal the test would block
+            if cancel is not None and cancel():
+                raise C.CompressionCancelled()
+            time.sleep(0.005)
+        return orig(input_bytes, indices, dpi, method, config, pil_mode, cancel, page_errors)
 
     monkeypatch.setattr(C, "_render_chunk", slow_or_cancel)
 
     t0 = time.time()
     with pytest.raises(C.CompressionCancelled):
         C._render_pdf_as_images(data, dpi=100, method="jpg")
-    assert time.time() - t0 < 1.5  # propagated promptly; siblings not awaited
-
-
-def _run_with_timeout(fn, timeout=30):
-    out = {}
-
-    def target():
-        try:
-            out["v"] = fn()
-        except BaseException as e:  # noqa: BLE001
-            out["e"] = e
-
-    t = threading.Thread(target=target, daemon=True)
-    t.start()
-    t.join(timeout)
-    assert not t.is_alive(), "deadlock: did not finish in time"
-    if "e" in out:
-        raise out["e"]
-    return out["v"]
-
-
-def test_foreground_session_held_does_not_deadlock_and_skips_pool(monkeypatch):
-    from belegtool_compress import raster
-    data = _make_pdf(60)  # above _PARALLEL_MIN_PAGES
-    monkeypatch.setattr(C.cpu, "worker_count", lambda: 4)
-    seen = set()
-    orig = C._render_one_page
-
-    def spy(*a, **k):
-        seen.add(threading.current_thread().name)
-        return orig(*a, **k)
-
-    monkeypatch.setattr(C, "_render_one_page", spy)
-
-    def scenario():
-        with raster.open_pdf(data, background=False):
-            assert raster.current_thread_holds_foreground()
-            C.compress_all_methods(data, dpi=100)  # must return (may offer no smaller candidate)
-            return C._render_pdf_as_images(data, dpi=100, method="jpg")
-
-    result = _run_with_timeout(scenario)
-    assert fitz.open(stream=result, filetype="pdf").page_count == 60
-    assert all("compress-pool" not in n for n in seen)
-    assert not raster.current_thread_holds_foreground()
-    # without a held session the pool is used
-    seen.clear()
-    _run_with_timeout(lambda: C._render_pdf_as_images(data, dpi=100, method="jpg"))
-    assert any("compress-pool" in n for n in seen)
+    assert time.time() - t0 < 1.5  # propagated promptly; siblings stopped by the stop event

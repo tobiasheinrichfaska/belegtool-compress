@@ -2,21 +2,31 @@
 # SPDX-FileCopyrightText: Copyright (C) 2026 Tobias Heinrich
 """belegtool_compress - render-based and structural PDF compression with CPU-fairness primitives.
 
-Public surface: ``compress_all_methods``, ``compress_pdf_bytes``, ``CompressionCancelled``,
-``CompressionConfig``, ``DEFAULT_CONFIG``, ``PageLimitExceeded``, ``DEFAULT_MAX_PAGES``, ``reencode_pdf_structure``, ``recompress_with_pikepdf``; helpers live in
-``compress``, ``cpu``, ``pixels``, ``raster`` (rasterizer port) and ``pdfinfo``.
+Public surface (``__all__``, documented in the README): ``compress_all_methods``, ``compress_pdf_bytes``,
+``CandidateSet``, ``CompressionConfig``, ``DEFAULT_CONFIG``, ``CompressionCancelled``, ``CompressionFailed``,
+``reencode_pdf_structure``, ``recompress_with_pikepdf``, ``RasterError`` and the submodules ``raster`` (rasterizer port),
+``pdfinfo`` (page count / sizes without rendering), ``pixels`` (pixel budget) and ``cpu`` (CPU-fairness primitives).
 """
+
+from belegtool_compress import cpu, pdfinfo, pixels, raster
+from belegtool_compress.raster import RasterError
 
 from belegtool_compress.compress import (  # noqa: F401
     DEFAULT_CONFIG,
-    DEFAULT_MAX_PAGES,
+    CandidateSet,
     CompressionCancelled,
+    CompressionFailed,
     CompressionConfig,
-    PageLimitExceeded,
     compress_all_methods,
     compress_pdf_bytes,
     recompress_with_pikepdf,
     reencode_pdf_structure,
 )
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
+
+__all__ = [
+    "compress_all_methods", "compress_pdf_bytes", "CandidateSet", "CompressionConfig", "DEFAULT_CONFIG",
+    "CompressionCancelled", "CompressionFailed", "reencode_pdf_structure", "recompress_with_pikepdf",
+    "RasterError", "raster", "pdfinfo", "pixels", "cpu", "__version__",
+]

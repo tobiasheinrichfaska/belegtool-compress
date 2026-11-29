@@ -101,13 +101,11 @@ def test_sampler_unknown_reading_assumes_idle():
     assert s.load() == 0.0
 
 
-def test_sampler_returns_last_valid_load_when_sample_missing():
-    seq = iter([(0, 0, 0), (50, 100, 0), None])
-    sampler = SystemCpuSampler(reader=lambda: next(seq))
-    assert sampler.load() == 0.0
-    assert sampler.load() == 0.5
-    assert sampler.load() == 0.5  # unreadable sample -> last valid load, not 0.0
-
-
-def test_sampler_missing_sample_without_history_is_zero():
-    assert SystemCpuSampler(reader=lambda: None).load() == 0.0
+def test_worker_count_signature_does_not_embed_the_environment(monkeypatch):
+    """R6-5: help()/inspect.signature must not print os.environ; the default is resolved at call time."""
+    import inspect
+    assert inspect.signature(worker_count).parameters["env"].default is None
+    monkeypatch.setenv("BELEG_WORKERS", "3")
+    assert worker_count() == 3
+    monkeypatch.setenv("BELEG_WORKERS", "2")
+    assert worker_count() == 2

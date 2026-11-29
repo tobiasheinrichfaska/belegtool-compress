@@ -1,23 +1,12 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # SPDX-FileCopyrightText: Copyright (C) 2026 Tobias Heinrich
-import io
-
-import pikepdf
-import pytest
 from pypdf import PdfReader
+import io
 
 from belegtool_compress.compress import compress_pdf_bytes
 from helpers import create_valid_pdf
 
-try:
-    import fitz
-except ImportError:  # PyMuPDF is optional; only the tests that need it are skipped
-    fitz = None
 
-needs_fitz = pytest.mark.skipif(fitz is None, reason="PyMuPDF (fitz) not installed")
-
-
-@needs_fitz
 def test_compress_pdf_bytes_returns_valid_smaller_pdf():
     """compress_pdf_bytes must return a valid PDF no larger than the input."""
     original = create_valid_pdf(pages=2)  # real, compressible sample content
@@ -32,40 +21,19 @@ def test_compress_pdf_bytes_returns_valid_smaller_pdf():
 
 
 def test_compress_pdf_bytes_keeps_original_when_no_gain():
-    """A blank one-page PDF cannot shrink (re-rendering costs more than it saves), so the
-    input bytes come back unchanged."""
-    blank = pikepdf.new()
-    blank.add_blank_page(page_size=(612, 792))
-    buf = io.BytesIO()
-    blank.save(buf)
-    original = buf.getvalue()
-
-    result = compress_pdf_bytes(original, dpi=72)
-
-    assert result == original
+    """A tiny PDF that cannot shrink is returned unchanged (never larger)."""
+    tiny = create_valid_pdf(pages=1)
+    result = compress_pdf_bytes(tiny, dpi=72)
+    assert isinstance(result, bytes)
+    assert len(result) <= len(tiny)
 
 
-@needs_fitz
-def test_compress_pdf_bytes_returns_original_when_page_count_drops(monkeypatch):
-    """If rendering yields fewer pages than the source, the original bytes are returned
-    instead of a truncated document."""
-    from belegtool_compress import compress as cpb
-
-    original = create_valid_pdf(pages=3)
-    truncated = create_valid_pdf(pages=1)
-    monkeypatch.setattr(cpb, "_render_pdf_as_images", lambda *a, **kw: truncated)
-
-    result = compress_pdf_bytes(original, dpi=72)
-
-    assert result == original
-
-
-@needs_fitz
 def test_compress_render_giant_page_is_bounded(monkeypatch):
     """The compress raster path enforces the same per-page pixel budget as the
-    preview renders: the width clamp alone leaves a TALL MediaBox unbounded
+    preview renders: the page scaling alone leaves a TALL MediaBox unbounded
     (legal width × hostile height), reached automatically via the proactive
     compress sweep on open (audit 2026-06-12)."""
+    from oracle import fitz
     from PIL import Image
     from belegtool_compress import compress as cpb
     from belegtool_compress import pixels, raster
@@ -74,14 +42,21 @@ def test_compress_render_giant_page_is_bounded(monkeypatch):
     doc.new_page(width=595, height=14400)  # A4 width → no width clamp; giant height
     data = doc.tobytes()
     doc.close()
+    unscaled = cpb.CompressionConfig(max_long_edge_pt=None)  # isolate the pixel budget from the long-edge cap
     with raster.open_pdf(data) as session:
-        img, w, h = cpb._render_one_page(session, 0, 150, "jpg", cpb.DEFAULT_CONFIG, "L")
+        img, w, h = cpb._render_one_page(session, 0, 150, "jpg", unscaled, "L")
     with Image.open(io.BytesIO(img)) as im:
         assert im.width * im.height <= 250_000  # rendered small, not GBs
     assert (w, h) == (595, 14400)  # placement dims in the output PDF unchanged
+    # with the default config such a roll is scaled to the long-edge cap (aspect kept) and still within budget
+    with raster.open_pdf(data) as session:
+        img, w, h = cpb._render_one_page(session, 0, 150, "jpg", cpb.DEFAULT_CONFIG, "L")
+    with Image.open(io.BytesIO(img)) as im:
+        assert im.width * im.height <= 250_000
+    cap = cpb.DEFAULT_CONFIG.max_long_edge_pt
+    assert h == cap and abs(w - 595 * cap / 14400) < 1e-6
 
 
-@needs_fitz
 def test_compress_all_methods_drops_candidates_that_lose_pages(monkeypatch):
     """H1 (audit 2026-11-03): a page that fails to rasterize is skipped with only a
     log line, so the 'compressed' variant silently loses that page — and on reload

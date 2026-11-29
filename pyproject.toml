@@ -4,18 +4,20 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "belegtool-compress"
-version = "0.1.0"
+version = "0.2.0"
 description = "Render-based and structural PDF compression (JPG/PNG/pikepdf variants), pdfium rasterizer port and CPU-fairness primitives"
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.12"
 license = "AGPL-3.0-or-later"
 license-files = ["LICENSE", "COPYING"]
 # Rasterizing: pypdfium2 (BSD-3-Clause / Apache-2.0, bundled pdfium). PyMuPDF (AGPL) is only the optional test oracle.
-dependencies = ["pypdfium2", "Pillow", "pikepdf", "pypdf"]
+# Floors = the oldest versions the full suite was run against (CI job "floors"); verified at the floors on Python 3.12 ONLY
+# (3.13/3.14 need newer pikepdf/Pillow wheels anyway). Older probes failed: Pillow 10.1 (RGB -> I;16), pypdfium2 5.0 (parity tolerance).
+dependencies = ["pypdfium2>=5.15,<6", "Pillow>=10.3", "pikepdf>=8.7", "pypdf>=4.0"]
 
 [project.optional-dependencies]
-oracle = ["PyMuPDF"]          # parity oracle + fixture generator for the tests (AGPL-3.0 / Artifex; not a runtime dependency)
-dev = ["pytest", "PyMuPDF"]
+oracle = ["PyMuPDF", "numpy"]          # parity oracle + fixture generator for the tests (AGPL-3.0 / Artifex; not a runtime dependency)
+dev = ["pytest", "pytest-timeout", "PyMuPDF", "numpy"]
 
 [tool.setuptools]
 packages = ["belegtool_compress"]

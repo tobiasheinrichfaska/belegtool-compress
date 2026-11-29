@@ -11,9 +11,8 @@ import pytest
 from pypdf import PdfReader
 from PIL import Image, ImageChops, ImageDraw
 
+from oracle import fitz  # noqa: E402  (skips the module without PyMuPDF)
 from belegtool_compress import compress as cmp
-
-fitz = pytest.importorskip("fitz")
 
 
 def _image(mode, w=400, h=300):
@@ -57,7 +56,8 @@ def _mean_diff(a, b):
     if a.size != b.size:
         b = b.resize(a.size)
     diff = ImageChops.difference(a, b).convert("L")
-    return sum(diff.getdata()) / (a.width * a.height)
+    # histogram-weighted mean: works on every Pillow (Image.getdata is removed in Pillow 14)
+    return sum(v * n for v, n in enumerate(diff.histogram())) / (a.width * a.height)
 
 
 @pytest.mark.parametrize("mode", ["L", "RGB"])
@@ -121,3 +121,50 @@ def _two_pages():
     buf = io.BytesIO()
     pdf.save(buf)
     return buf.getvalue()
+
+
+def _page_boxes(data):
+    with pikepdf.open(io.BytesIO(data)) as p:
+        return [(float(pg.MediaBox[2]) - float(pg.MediaBox[0]), float(pg.MediaBox[3]) - float(pg.MediaBox[1]))
+                for pg in p.pages]
+
+
+def test_render_pdf_as_images_keeps_the_physical_page_size():
+    """A4 portrait, A4 landscape and a /Rotate 90 page keep their DISPLAYED size (R5-1: the old 595 pt
+    width clamp shrank landscape/rotated pages to 595x420); only a truly oversized sheet is scaled."""
+    pdf = pikepdf.Pdf.new()
+    pdf.add_blank_page(page_size=(595, 842))
+    pdf.add_blank_page(page_size=(842, 595))
+    pdf.add_blank_page(page_size=(595, 842))
+    pdf.pages[2].obj["/Rotate"] = 90          # displayed 842 x 595
+    pdf.add_blank_page(page_size=(2000, 1000))  # long edge above the cap -> scaled, aspect kept
+    buf = io.BytesIO()
+    pdf.save(buf)
+    for method in ("jpg", "jpg_color", "png"):
+        out = cmp._render_pdf_as_images(buf.getvalue(), dpi=72, method=method)
+        boxes = _page_boxes(out)
+        assert len(boxes) == 4
+        for got, want in zip(boxes, [(595, 842), (842, 595), (842, 595)]):
+            assert abs(got[0] - want[0]) <= 0.01 and abs(got[1] - want[1]) <= 0.01, (method, got, want)
+        cap = cmp.DEFAULT_CONFIG.max_long_edge_pt
+        assert abs(boxes[3][0] - cap) <= 0.01 and abs(boxes[3][1] - cap / 2) <= 0.01, boxes[3]
+
+
+def test_legacy_max_width_pt_is_still_honoured_when_set():
+    pdf = pikepdf.Pdf.new()
+    pdf.add_blank_page(page_size=(842, 595))
+    buf = io.BytesIO()
+    pdf.save(buf)
+    out = cmp._render_pdf_as_images(buf.getvalue(), dpi=72, method="jpg",
+                                    config=cmp.CompressionConfig(max_width_pt=595.0))
+    (w, h), = _page_boxes(out)
+    assert abs(w - 595.0) <= 0.01 and abs(h - 595.0 * 595 / 842) <= 0.01
+
+
+def test_compress_all_methods_survives_garbage_and_empty():
+    assert cmp.compress_all_methods(b"not a pdf") == {}
+    pdf = pikepdf.Pdf.new()
+    buf = io.BytesIO()
+    pdf.save(buf)
+    res = cmp.compress_all_methods(buf.getvalue())
+    assert res == {}

@@ -12,6 +12,7 @@ import pikepdf
 import pytest
 from PIL import Image, ImageDraw
 
+from oracle import fitz  # noqa: E402  (skips the module without PyMuPDF)
 from belegtool_compress import compress as cmp
 
 
@@ -38,7 +39,6 @@ def _odd_images():
 
 @pytest.mark.parametrize("name", sorted(_odd_images()))
 def test_assemble_handles_unusual_image_modes(name):
-    fitz = pytest.importorskip("fitz")  # only the render check needs PyMuPDF
     fmt, img, kw = _odd_images()[name]
     buf = io.BytesIO()
     img.save(buf, format=fmt, **kw)

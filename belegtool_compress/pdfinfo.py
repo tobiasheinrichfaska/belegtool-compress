@@ -4,9 +4,10 @@
 
 Replaces the former PyMuPDF (``fitz``) uses that never rendered anything. Pure: no host
 imports, no rendering. ``page_dims`` reproduces how a viewer sizes a page — inherited
-page-tree attributes, CropBox∩MediaBox, /Rotate (snapped to 0/90/180/270) and /UserUnit —
+page-tree attributes, CropBox∩MediaBox, /Rotate (truncated to a multiple of 90 like pdfium) and /UserUnit —
 including the defaults a tolerant reader (MuPDF) falls back to for a missing or empty box
-(US Letter, 612x792 pt), so callers see the same numbers as before the swap.
+(US Letter, 612x792 pt), so callers see the same numbers as before the swap
+(the one deliberate difference: a /Rotate that is no multiple of 90 is truncated like pdfium, not snapped like MuPDF).
 """
 
 import io
@@ -87,43 +88,37 @@ def _page_size(page_obj) -> Tuple[float, float]:
     media = _box(_inherited(page_obj, "/MediaBox"))
     if not _usable(media):
         media = _DEFAULT_BOX
-    crop = media  # invalid or non-intersecting CropBox falls back to MediaBox
-    crop_box = _box(_inherited(page_obj, "/CropBox"))
-    if crop_box is not None:
-        inter = (max(media[0], crop_box[0]), max(media[1], crop_box[1]),
-                 min(media[2], crop_box[2]), min(media[3], crop_box[3]))
-        if _usable(inter):
-            crop = inter
+    crop = _box(_inherited(page_obj, "/CropBox"))
+    if not _usable(crop):
+        crop = media           # absent / empty / absurd CropBox: pdfium (and a viewer) draws the MediaBox
+    else:
+        crop = (max(media[0], crop[0]), max(media[1], crop[1]),
+                min(media[2], crop[2]), min(media[3], crop[3]))
+        if not _usable(crop):  # a CropBox that does not overlap the MediaBox: nothing drawable (pdfium: 0 x 0); MuPDF's Letter
+            crop = _DEFAULT_BOX
     w, h = crop[2] - crop[0], crop[3] - crop[1]
 
     try:
         unit = _num(page_obj.get("/UserUnit"))
     except Exception:
         unit = 0.0
-    if unit > 0:
+    if 0 < unit <= _MAX_BOX and max(w, h) * unit <= _MAX_BOX:   # an absurd UserUnit is ignored like an absurd box (no inf/1e32 sizes)
         w, h = w * unit, h * unit
 
     try:
         rot = int(_num(_inherited(page_obj, "/Rotate")))
     except Exception:
         rot = 0
-    if rot < 0:
-        rot = 360 - ((-rot) % 360)
-    if rot >= 360:
-        rot %= 360
-    rot = 90 * ((rot + 45) // 90)
-    if rot >= 360:
-        rot = 0
-    if rot in (90, 270):
+    # pdfium (the rasterizer) TRUNCATES: int(rot / 90) % 4 (45 -> 0, 135 -> 90, -100 -> 270), so the aspect
+    # reported here matches the page that is actually drawn. (MuPDF snapped to the nearest 90.)
+    quarter = int(rot / 90) % 4
+    if quarter in (1, 3):
         w, h = h, w
     return (w, h)
 
 
 def page_dims(data: Union[bytes, io.BytesIO, None]) -> List[Tuple[float, float]]:
-    """``(width, height)`` in points for every page (as displayed: rotation applied).
-
-    ``/Rotate`` values that are not multiples of 90 are outside the PDF spec and may round differently than pdfium.
-    """
+    """``(width, height)`` in points for every page (as displayed: rotation applied)."""
     raw = _raw(data)
     if not raw:
         return []

@@ -23,8 +23,11 @@ from __future__ import annotations
 
 import os
 import sys
+import logging
 import threading
 from typing import Callable, Mapping, Optional
+
+logger = logging.getLogger("belegtool_compress")
 
 IS_WINDOWS = sys.platform == "win32"
 
@@ -49,18 +52,26 @@ def is_remote_session(*, _force: Optional[bool] = None) -> bool:
     if IS_WINDOWS:
         try:
             import ctypes
-            user32 = ctypes.windll.user32
-            user32.GetSystemMetrics.argtypes = [ctypes.c_int]
-            user32.GetSystemMetrics.restype = ctypes.c_int
-            return bool(user32.GetSystemMetrics(_SM_REMOTESESSION))
+            return bool(ctypes.windll.user32.GetSystemMetrics(_SM_REMOTESESSION))
         except Exception:
             pass
     return os.environ.get("SESSIONNAME", "").upper().startswith("RDP-")
 
 
+_WARNED_OVERRIDES: set = set()
+_MAX_WARNED = 16               # bound the once-per-value warning cache (a hostile env cannot grow it)
+MAX_WORKERS_OVERRIDE = 64      # BELEG_WORKERS above this is clamped (each worker holds its own pdf session)
+
+
+def _warn_once(key: str, msg: str, *args) -> None:
+    if key not in _WARNED_OVERRIDES and len(_WARNED_OVERRIDES) < _MAX_WARNED:
+        _WARNED_OVERRIDES.add(key)
+        logger.warning(msg, *args)
+
+
 def worker_count(
     *,
-    env: Mapping[str, str] = os.environ,
+    env: Optional[Mapping[str, str]] = None,
     cpu_count: Optional[int] = None,
     remote: Optional[bool] = None,
 ) -> int:
@@ -68,15 +79,25 @@ def worker_count(
 
     ``BELEG_WORKERS`` (a positive int) overrides everything. Otherwise:
     ``clamp(1, cores - 1, cap)`` where the cap is smaller in an RDP session.
-    Always at least 1 (so a single-core box still makes progress).
+    Always at least 1 (so a single-core box still makes progress). The override is clamped to
+    ``MAX_WORKERS_OVERRIDE``. Note: the compression pool is sized ONCE, by the first call.
     """
+    if env is None:
+        env = os.environ   # resolved per call (a default of os.environ would print the whole environment in help())
     override = env.get("BELEG_WORKERS", "").strip()
-    try:
-        # isdigit() also accepts e.g. "²", which int() rejects; ignore anything int() can't parse.
-        if int(override) >= 1:
-            return int(override)
-    except ValueError:
-        pass
+    if override:
+        if override.isascii() and override.isdigit():
+            try:
+                n = int(override)
+                if n >= 1:
+                    if n > MAX_WORKERS_OVERRIDE:
+                        _warn_once("clamp:" + override[:32], "BELEG_WORKERS=%s auf %d begrenzt",
+                                   override[:32], MAX_WORKERS_OVERRIDE)
+                        n = MAX_WORKERS_OVERRIDE
+                    return n
+            except ValueError:  # over-long digit strings (int() digit limit)
+                pass
+        _warn_once(override[:64], "BELEG_WORKERS=%r ignoriert (erwartet: positive ganze Zahl)", override[:64])
     cores = cpu_count if cpu_count is not None else (os.cpu_count() or 2)
     cap = CAP_REMOTE if (is_remote_session() if remote is None else remote) else CAP_LOCAL
     return max(1, min(cap, cores - 1))
@@ -100,15 +121,8 @@ def set_current_thread_below_normal() -> None:
         return
     try:
         import ctypes
-        from ctypes import wintypes
-        k32 = ctypes.windll.kernel32
-        # Declare the signatures so the 64-bit handle is not truncated to a C int.
-        k32.GetCurrentThread.argtypes = []
-        k32.GetCurrentThread.restype = wintypes.HANDLE
-        k32.SetThreadPriority.argtypes = [wintypes.HANDLE, ctypes.c_int]
-        k32.SetThreadPriority.restype = wintypes.BOOL
-        handle = k32.GetCurrentThread()  # pseudo-handle (-2), no close
-        k32.SetThreadPriority(handle, _THREAD_PRIORITY_BELOW_NORMAL)
+        handle = ctypes.windll.kernel32.GetCurrentThread()  # pseudo-handle, no close
+        ctypes.windll.kernel32.SetThreadPriority(handle, _THREAD_PRIORITY_BELOW_NORMAL)
     except Exception:
         pass
 
@@ -128,7 +142,6 @@ class SystemCpuSampler:
     def __init__(self, reader: Optional[Callable[[], Optional[tuple]]] = None):
         self._reader = reader or self._read_system_times
         self._prev: Optional[tuple] = None
-        self._last_load = 0.0  # last valid reading; returned when a sample is unusable
         self._lock = threading.Lock()
 
     @staticmethod
@@ -138,12 +151,8 @@ class SystemCpuSampler:
         try:
             import ctypes
             from ctypes import wintypes
-            k32 = ctypes.windll.kernel32
-            ft_p = ctypes.POINTER(wintypes.FILETIME)
-            k32.GetSystemTimes.argtypes = [ft_p, ft_p, ft_p]
-            k32.GetSystemTimes.restype = wintypes.BOOL
             idle, kernel, user = wintypes.FILETIME(), wintypes.FILETIME(), wintypes.FILETIME()
-            ok = k32.GetSystemTimes(
+            ok = ctypes.windll.kernel32.GetSystemTimes(
                 ctypes.byref(idle), ctypes.byref(kernel), ctypes.byref(user))
             if not ok:
                 return None
@@ -152,33 +161,37 @@ class SystemCpuSampler:
             return None
 
     def load(self) -> float:
+        sample = self._reader()
+        if sample is None:
+            return 0.0  # unknown → assume idle (don't throttle blindly)
+        idle_t, kernel_t, user_t = sample
         with self._lock:
-            # Sample inside the lock so concurrent callers store baselines in read order.
-            sample = self._reader()
-            if sample is None:
-                return self._last_load  # unknown sample → keep the last valid reading (0.0 if none yet)
-            idle_t, kernel_t, user_t = sample
             prev = self._prev
-            self._prev = sample  # always adopt the new counters as the baseline
-            if prev is None:
-                return self._last_load
-            d_idle = idle_t - prev[0]
-            d_kernel = kernel_t - prev[1]
-            d_user = user_t - prev[2]
-            if d_idle < 0 or d_kernel < 0 or d_user < 0:
-                # A counter went backwards (reset / wrap / bad read): this interval has no valid
-                # reading. Don't report it as fully busy; keep the previous value instead.
-                return self._last_load
-            d_total = d_kernel + d_user  # kernel already counts idle
-            if d_total <= 0:
-                return self._last_load
-            busy = d_total - d_idle
-            self._last_load = max(0.0, min(1.0, busy / d_total))
-            return self._last_load
+            self._prev = sample
+        if prev is None:
+            return 0.0
+        d_idle = idle_t - prev[0]
+        d_total = (kernel_t - prev[1]) + (user_t - prev[2])  # kernel already counts idle
+        if d_total <= 0:
+            return 0.0
+        busy = d_total - d_idle
+        return max(0.0, min(1.0, busy / d_total))
 
 
 # process-wide default sampler (the render service uses this unless injected)
 default_sampler = SystemCpuSampler()
+
+
+def _reset_sampler_after_fork() -> None:
+    """Child side of ``os.fork()`` only: the sampler lock may have been held by a thread that does not exist here."""
+    try:
+        default_sampler._lock = threading.Lock()
+    except Exception:  # pragma: no cover
+        pass
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_reset_sampler_after_fork)
 
 
 # --- render-cache budget sizing -------------------------------------------- #
@@ -202,10 +215,8 @@ def default_budget_for_ram(total_bytes: int) -> int:
     return max(_CACHE_BUDGET_FLOOR, min(_CACHE_BUDGET_CEIL, int(total_bytes * _CACHE_RAM_FRACTION)))
 
 
-def total_physical_ram() -> int:
-    """Installed physical RAM in bytes (Windows ``GlobalMemoryStatusEx``); 0 on failure."""
-    if not IS_WINDOWS:
-        return 0
+def _memstatus():
+    """``MEMORYSTATUSEX`` filled by ``GlobalMemoryStatusEx`` (Windows), else ``None``."""
     try:
         import ctypes
         from ctypes import wintypes
@@ -223,13 +234,49 @@ def total_physical_ram() -> int:
                 ("ullAvailExtendedVirtual", ctypes.c_ulonglong),
             ]
 
-        k32 = ctypes.windll.kernel32
-        k32.GlobalMemoryStatusEx.argtypes = [ctypes.POINTER(MEMORYSTATUSEX)]
-        k32.GlobalMemoryStatusEx.restype = wintypes.BOOL
         stat = MEMORYSTATUSEX()
         stat.dwLength = ctypes.sizeof(MEMORYSTATUSEX)
-        if k32.GlobalMemoryStatusEx(ctypes.byref(stat)):
-            return int(stat.ullTotalPhys)
+        if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(stat)):
+            return stat
+    except Exception:
+        pass
+    return None
+
+
+def total_physical_ram() -> int:
+    """Installed physical RAM in bytes (Windows ``GlobalMemoryStatusEx``); 0 on failure."""
+    stat = _memstatus()
+    return int(stat.ullTotalPhys) if stat is not None else 0
+
+
+def _meminfo_available(path: str = "/proc/meminfo") -> int:
+    """``MemAvailable`` of a Linux ``/proc/meminfo``-style file in bytes; 0 if missing/unparsable."""
+    try:
+        with open(path, "r", encoding="ascii", errors="replace") as fh:
+            for line in fh:
+                if line.startswith("MemAvailable:"):
+                    return int(line.split()[1]) * 1024
     except Exception:
         pass
     return 0
+
+
+def available_ram() -> int:
+    """Currently available physical RAM in bytes (Windows ``GlobalMemoryStatusEx``, Linux
+    ``/proc/meminfo``); 0 = unknown (callers then apply no RAM cap)."""
+    if IS_WINDOWS:
+        stat = _memstatus()
+        return int(stat.ullAvailPhys) if stat is not None else 0
+    if sys.platform.startswith("linux"):
+        return _meminfo_available()
+    return 0
+
+
+def workers_for_ram(workers: int, bytes_per_worker: int, avail: Optional[int] = None) -> int:
+    """Lower ``workers`` so that, together, they use at most HALF of the available RAM (other sessions /
+    users need some too). ``avail`` 0/unknown or no per-worker cost -> unchanged; never below 1."""
+    if avail is None:
+        avail = available_ram()
+    if avail <= 0 or bytes_per_worker <= 0:
+        return workers
+    return max(1, min(workers, (avail // 2) // bytes_per_worker))

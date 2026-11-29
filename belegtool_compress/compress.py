@@ -1,12 +1,16 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # SPDX-FileCopyrightText: Copyright (C) 2026 Tobias Heinrich
 from PIL import Image
+import concurrent.futures
 import hashlib
 import io
 import logging
+import math
 import numbers
+import operator
+import os
 import threading
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from typing import Optional, Tuple
 from pypdf import PdfReader, PdfWriter
 import pikepdf
@@ -15,6 +19,30 @@ from belegtool_compress import cpu, raster
 from belegtool_compress.pixels import capped_dpi_for_size
 
 logger = logging.getLogger("belegtool_compress")
+
+
+RENDER_METHODS = ("jpg", "jpg_color", "png")
+ALL_METHODS = RENDER_METHODS + ("pikepdf",)
+
+
+def _check_input(data) -> bytes:
+    """Programmer error: the PDF must be bytes-like (``bytes``/``bytearray``/``memoryview``).
+
+    Returns the data as an exact ``bytes`` object (a no-op for ``bytes``): callers use it from then on, so a
+    ``bytearray`` is never handed back as a "result" and a multi-byte-item ``memoryview`` is measured in bytes."""
+    if not isinstance(data, (bytes, bytearray, memoryview)):
+        raise TypeError(f"PDF-Daten muessen bytes sein, nicht {type(data).__name__}")
+    return bytes(data)
+
+
+def _check_dpi(dpi) -> None:
+    """``dpi`` must be a finite real number > 0 (numpy scalars included; bool, NaN, inf, strings are refused)."""
+    try:
+        ok = isinstance(dpi, numbers.Real) and not isinstance(dpi, bool) and dpi > 0 and math.isfinite(dpi)
+    except OverflowError:  # an int beyond float range
+        ok = False
+    if not ok:
+        raise ValueError(f"dpi muss eine endliche Zahl > 0 sein, nicht {dpi!r}")
 
 
 @dataclass(frozen=True)
@@ -28,64 +56,69 @@ class CompressionConfig:
 
     Attributes:
         dpi: Default render DPI for image-based methods (jpg / png).
-        jpeg_quality: JPEG quality (0–95).  Higher = better quality, larger file.
-        png_compress_level: PNG deflate level (0–9).
+        jpeg_quality: JPEG quality (1–100; Pillow advises against values above 95).  Higher = better
+            quality, larger file.
+        png_compress_level: PNG deflate level (-1–9; -1 = zlib default, 0 = stored).
         colorspace: Colorspace string.  "gray" = grayscale (smaller),
             "rgb" = colour (larger but faithful).
-        max_width_pt: Pages wider than this are scaled down to this width
-            before rendering.  Set to None to disable downscaling.
+        max_long_edge_pt: Pages whose displayed LONG edge exceeds this (default 1240 pt, a little above
+            A3) are scaled down, aspect kept, so the long edge equals it. A4/A3, landscape and /Rotate 90
+            pages keep their physical size; only truly oversized sheets shrink. None disables it.
+        max_width_pt: Legacy displayed-width clamp, kept for source compatibility and OFF by default
+            (None). When set, pages wider than this are scaled to this width in addition to the
+            long-edge cap (the old default of 595 shrank every landscape page to 595 x 420 pt).
         methods: Tuple of method keys tried by compress_all_methods.
-        jpeg_quality_color: JPEG quality (0–95) for the colour variant "jpg_color".
-        max_pages: Page limit (default 500); None disables it.
     """
     dpi: int = 150
     jpeg_quality: int = 60        # grayscale JPEG ("jpg")
     jpeg_quality_color: int = 75  # colour JPEG ("jpg_color") — a touch higher
     png_compress_level: int = 6
     colorspace: str = "gray"
-    max_width_pt: float = 595.0   # A4 width in points
-    # "jpg"/"png" follow ``colorspace`` (grayscale by default); "jpg_color" keeps colour; "pikepdf" is
+    max_long_edge_pt: Optional[float] = 1240.0   # ~A3 long edge (1191 pt) + margin
+    max_width_pt: Optional[float] = None         # legacy width clamp (was 595.0), off by default
+    # "jpg"/"png" render grayscale; "jpg_color" keeps colour; "pikepdf" is
     # structural-only (no re-render, colour preserved).
     methods: Tuple[str, ...] = ("jpg", "jpg_color", "png", "pikepdf")
-    # Inputs with more pages are refused with PageLimitExceeded before any rendering; None = unlimited.
-    max_pages: Optional[int] = 500
 
     def __post_init__(self):
-        _validate_max_pages(self.max_pages)
-        if self.max_pages is not None:  # normalise numpy ints etc. (frozen dataclass)
-            object.__setattr__(self, "max_pages", int(self.max_pages))
+        """Fail fast (``ValueError``) on values that would silently produce broken output (a 0-point page box,
+        an invalid codec setting, a ``methods`` string iterated per character). Valid configs are unchanged."""
+        _check_dpi(self.dpi)
+        for name, lo, hi in (("jpeg_quality", 1, 100), ("jpeg_quality_color", 1, 100), ("png_compress_level", -1, 9)):
+            value = getattr(self, name)
+            try:
+                ok = not isinstance(value, bool) and lo <= operator.index(value) <= hi
+            except TypeError:
+                ok = False
+            if not ok:
+                raise ValueError(f"{name} muss eine ganze Zahl von {lo} bis {hi} sein, nicht {value!r}")
+            object.__setattr__(self, name, operator.index(value))   # numpy ints -> int (Pillow rejects np.int64 quality)
+        if self.colorspace not in ("gray", "rgb"):
+            raise ValueError(f"colorspace muss 'gray' oder 'rgb' sein, nicht {self.colorspace!r}")
+        for name in ("max_long_edge_pt", "max_width_pt"):
+            value = getattr(self, name)
+            if value is None:
+                continue
+            try:
+                ok = isinstance(value, numbers.Real) and not isinstance(value, bool) and value > 0 and math.isfinite(value)
+            except OverflowError:
+                ok = False
+            if not ok:
+                raise ValueError(f"{name} muss None oder eine endliche Zahl > 0 sein, nicht {value!r}")
+        if isinstance(self.methods, str) or not isinstance(self.methods, (tuple, list)):
+            raise ValueError(f"methods muss ein Tupel von Methodennamen sein, nicht {self.methods!r}")
+        for method in self.methods:
+            if method not in ALL_METHODS:
+                raise ValueError(f"Unbekannte Komprimierungsmethode: {method!r} (erlaubt: {', '.join(ALL_METHODS)})")
+        object.__setattr__(self, "methods", tuple(self.methods))   # a list works, but keeps the frozen config hashable
 
-
-DEFAULT_MAX_PAGES = 500
-
-
-class PageLimitExceeded(ValueError):
-    """The input has more pages than ``max_pages`` allows; raised before any rendering."""
-
-
-def _validate_max_pages(max_pages) -> None:
-    """``max_pages`` must be None (unlimited) or an int >= 1; bool is rejected although it is an int."""
-    if max_pages is None:
-        return
-    if isinstance(max_pages, bool) or not isinstance(max_pages, numbers.Integral) or max_pages < 1:
-        raise ValueError(f"max_pages muss None oder eine ganze Zahl >= 1 sein, nicht {max_pages!r}")
-
-
-def _check_page_limit(n_pages: int, max_pages: Optional[int]) -> None:
-    if max_pages is not None and n_pages > max_pages:
-        raise PageLimitExceeded(
-            f"PDF hat {n_pages} Seiten, erlaubt sind höchstens {max_pages} "
-            f"(max_pages={max_pages}; mit max_pages=None oder einem höheren Wert aufhebbar)")
 
 
 # Module-level default used by all public entry points.
 DEFAULT_CONFIG = CompressionConfig()
-_IMAGE_METHODS = ("jpg", "jpg_color", "png")
-_KNOWN_METHODS = _IMAGE_METHODS + ("pikepdf",)
 
 
-def compress_pdf_bytes(input_bytes: bytes, dpi: int = 150, method: str = "jpg",
-                       max_pages: Optional[int] = DEFAULT_MAX_PAGES) -> bytes:
+def compress_pdf_bytes(input_bytes: bytes, dpi: int = 150, method: str = "jpg") -> bytes:
     """Render-based compression followed by structural re-encode.
 
     Renders every page at the given DPI using ``method`` ("jpg" or "png"),
@@ -93,45 +126,30 @@ def compress_pdf_bytes(input_bytes: bytes, dpi: int = 150, method: str = "jpg",
     the compressed result and the original input so that callers always get
     at most the same size back.
 
-    Valid method values: "jpg" (lossy JPEG), "png" (PNG), "jpg_color" (colour JPEG).
-    "jpg"/"png" render in grayscale unless a config sets another colorspace.
-
-    Raises ``PageLimitExceeded`` (before rendering) when the input has more than ``max_pages`` pages
-    (default 500; ``None`` = unlimited). Raises ``ValueError`` for a ``max_pages`` that is neither None
-    nor an int >= 1. An input whose page count cannot be determined is returned unchanged, unrendered.
+    Valid method values: "jpg" (lossy JPEG, grayscale), "jpg_color" (colour JPEG), "png" (PNG, grayscale).
+    An unknown method or ``dpi <= 0`` raises ``ValueError`` before anything is rendered; input that cannot be
+    rasterized (empty, garbage, password protected, zero pages) is returned unchanged.
     """
-    if method not in _IMAGE_METHODS:
-        raise ValueError(f"Unbekannte Komprimierungsmethode: {method}")
-    _validate_max_pages(max_pages)
-    if max_pages is not None:
-        max_pages = int(max_pages)
-    # Source page count, as in compress_all_methods: if it cannot be determined the input is
-    # too broken to compress safely, so it is returned unchanged WITHOUT rendering.
+    input_bytes = _check_input(input_bytes)
+    if method not in RENDER_METHODS:
+        raise ValueError(f"Unbekannte Komprimierungsmethode: {method!r} (erlaubt: {', '.join(RENDER_METHODS)})")
+    _check_dpi(dpi)
     try:
-        n_in = _strict_page_count(input_bytes)
-    except Exception as e:
-        logger.warning("Kompression übersprungen (Quelle nicht lesbar): %s", e)
-        return input_bytes
-    if n_in == 0:
-        return input_bytes  # nothing to compress (a page-less document is never "smaller")
-    n_src = _effective_page_count(input_bytes, n_in, max_pages)
-    try:
-        units = raster.user_units(input_bytes)  # parsed once, shared by every worker session
-        rendered = _render_pdf_as_images(input_bytes, dpi=dpi, method=method, user_units=units)
-    except raster.RasterError as e:  # unreadable source: keep the input unchanged
-        logger.warning("Kompression übersprungen (Quelle nicht lesbar): %s", e)
+        rendered = _render_pdf_as_images(input_bytes, dpi=dpi, method=method)
+    except raster.RasterError as e:
+        logger.warning("Kompression übersprungen (Quelle nicht renderbar): %s", e)
         return input_bytes
     reencoded = reencode_pdf_structure(rendered)
-    # Guard against silent page loss (and page gain): _render_pdf_as_images omits any page that
-    # fails to render, so the result may have fewer pages than the source. Never return a document
-    # whose page count differs from the source — fall back to the original.
+    # Guard against silent page loss: _render_pdf_as_images omits any page that fails to
+    # render, so a smaller result could have *fewer* pages than the source (or pdfium may see more pages than
+    # pikepdf counts). Never return a document whose page count differs, in either direction (same rule as
+    # ``compress_all_methods``) — fall back to the original.
     try:
+        n_in = _strict_page_count(input_bytes)
         n_out = _strict_page_count(reencoded)
+        if n_in == 0 or n_out != n_in:
+            return input_bytes
     except Exception:
-        logger.warning("re-encoded candidate unusable, returning input", exc_info=True)
-        return input_bytes
-    if n_out != n_src:
-        logger.warning("Kompression verworfen: %d statt %d Seiten", n_out, n_src)
         return input_bytes
     # Otherwise return whichever is smaller: the re-encoded result or the original.
     return reencoded if len(reencoded) < len(input_bytes) else input_bytes
@@ -143,80 +161,98 @@ def _strict_page_count(data: bytes) -> int:
         return len(pdf.pages)
 
 
-def _pdfium_page_count(data: bytes) -> Optional[int]:
-    """Page count as pdfium reports it, or ``None`` if pdfium cannot open the input."""
-    try:
-        with raster.open_pdf(data, background=True, user_units=()) as doc:
-            return doc.page_count
-    except Exception:
-        return None
-
-
-def _effective_page_count(data: bytes, n_pikepdf: int, max_pages: Optional[int]) -> int:
-    """Source page count = max(pikepdf, pdfium), since the two parsers may disagree; the page limit is
-    enforced against it (``PageLimitExceeded`` before any rendering) and output must match it."""
-    n_pdfium = _pdfium_page_count(data)
-    n = n_pikepdf if n_pdfium is None else max(n_pikepdf, n_pdfium)
-    _check_page_limit(n, max_pages)
-    return n
-
-
 class CompressionCancelled(Exception):
     """Raised through the page loop when the node being compressed is removed
     (split/deleted/merged), so the (wasted) work stops instead of running on."""
 
 
+class CompressionFailed(RuntimeError):
+    """Compression could not run (source unreadable, or no candidate and a render method errored).
+
+    Distinct from "nothing smaller": see ``compress_all_methods(strict=True)``.
+    ``errors`` maps method name -> reason for every render method that failed."""
+
+    def __init__(self, message: str, errors=None):
+        super().__init__(message)
+        self.errors = dict(errors or {})
+
+
+class CandidateSet(dict):
+    """The ``{method: bytes}`` result of :func:`compress_all_methods` (a plain ``dict`` in every respect:
+    ``==``, ``json``, ``pickle``), plus ``.errors = {method: reason}`` for every render-based method that
+    failed or lost pages. ``{}`` when everything worked, and also for an unreadable source (no method ran).
+    A host should not persist a "nothing smaller" verdict derived from a set whose ``.errors`` is non-empty."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.errors = dict(args[0].errors) if args and isinstance(args[0], CandidateSet) else {}
+
+    def copy(self):
+        """A shallow copy that keeps (a copy of) ``.errors``; ``dict(r)``/``{**r}``/``r | {}`` return a plain dict."""
+        return CandidateSet(self)
+
+
 def compress_all_methods(
     input_bytes: bytes,
-    dpi: int = DEFAULT_CONFIG.dpi,
-    config: Optional[CompressionConfig] = None,
+    dpi: Optional[float] = None,
+    config: CompressionConfig = DEFAULT_CONFIG,
     cancel=None,
-) -> dict:
+    strict: bool = False,
+) -> CandidateSet:
     """Run every available compression method and return {method_name: bytes}.
 
     Only entries smaller than the input are included. The dict is sorted
     smallest-first so callers can pick dict[next(iter(...))] for the best result.
 
+    ``dpi`` defaults to ``config.dpi`` (150); an explicit ``dpi`` wins. An unknown name in ``config.methods`` or a non-positive /
+    non-finite ``dpi`` is a programmer error: ``ValueError`` before anything
+    is opened or rendered (never ``CompressionFailed``).
+
     The set of methods tried is taken from ``config.methods``; defaults are
     ("jpg", "jpg_color", "png", "pikepdf"). ``cancel`` is an optional predicate checked between
-    methods and per page; if it returns True, ``CompressionCancelled`` is raised.
-    ``dpi`` is used only when no ``config`` is given; otherwise ``config.dpi`` applies.
+    methods and per page; if it returns True, ``CompressionCancelled`` is raised. Large documents are
+    rendered on a thread pool, so ``cancel`` is called from worker threads and must be thread-safe.
 
-    Raises:
-        PageLimitExceeded: the input has more pages (max of pikepdf and pdfium counts) than
-            ``config.max_pages``; raised before any rendering.
-        ValueError: ``config.methods`` contains an unknown method.
-        CompressionCancelled: ``cancel()`` returned True.
+    ``strict`` (default False = historic behaviour: failures log and yield ``{}``): with ``strict=True``
+    any non-empty candidate set (``pikepdf`` included) is returned and never raises. ``CompressionFailed``
+    (with ``.errors = {method: reason}``) is raised when the source is unreadable, or when there is NO
+    candidate and at least one render-based method errored / was dropped for losing pages, so callers can
+    tell "failed" from "nothing smaller" (no candidate, no error -> ``{}``). The structural ``pikepdf``
+    method never counts as a failure (it falls back to the input on error).
+
+    The result is a ``dict`` subclass (:class:`CandidateSet`): ``.errors`` carries the per-method reasons
+    (the first per-page exception text included) even when other methods produced candidates.
     """
-    if config is None:
-        config = replace(DEFAULT_CONFIG, dpi=dpi)
-    elif dpi != DEFAULT_CONFIG.dpi:
-        logger.warning("dpi=%s ignored: config is given, using config.dpi=%s", dpi, config.dpi)
-    unknown = [m for m in config.methods if m not in _KNOWN_METHODS]
-    if unknown:
-        raise ValueError(f"Unbekannte Komprimierungsmethode: {unknown[0]}")
-    candidates = {}
+    input_bytes = _check_input(input_bytes)
+    dpi = config.dpi if dpi is None else dpi
+    _check_dpi(dpi)
+    for method in config.methods:
+        if method not in ALL_METHODS:
+            raise ValueError(f"Unbekannte Komprimierungsmethode: {method!r} (erlaubt: {', '.join(ALL_METHODS)})")
+    candidates = CandidateSet()
+    errors = candidates.errors
     # Source page count, for the truncation guard below. If even counting fails,
     # the input is too broken to compress safely — offer nothing.
     try:
         n_pages = _strict_page_count(input_bytes)
     except Exception as e:
         logger.warning("Kompression übersprungen (Quelle nicht lesbar): %s", e)
-        return {}
+        if strict:
+            raise CompressionFailed(f"Quelle nicht lesbar: {e}") from e
+        return candidates
     if n_pages == 0:
-        return {}  # nothing to compress (a page-less document is never "smaller")
-    n_pages = _effective_page_count(input_bytes, n_pages, config.max_pages)
+        return candidates  # nothing to compress (a page-less document is never "smaller")
 
-    units = raster.user_units(input_bytes)  # once per call, shared by all methods and workers
     for method in config.methods:
         if cancel is not None and cancel():
             raise CompressionCancelled()
+        page_errors = []
         try:
             if method == "pikepdf":
                 result = recompress_with_pikepdf(input_bytes)
             else:
-                result = _render_pdf_as_images(input_bytes, dpi=config.dpi, method=method,
-                                               config=config, cancel=cancel, user_units=units)
+                result = _render_pdf_as_images(input_bytes, dpi=dpi, method=method,
+                                               config=config, cancel=cancel, page_errors=page_errors)
                 result = reencode_pdf_structure(result)
             # Never offer a truncated candidate: _render_pdf_as_images SKIPS a page
             # that fails to rasterize, so a "smaller" result can be smaller because
@@ -226,6 +262,9 @@ def compress_all_methods(
             if n_out != n_pages:
                 logger.warning("Kompression '%s' verworfen: %d statt %d Seiten",
                                method, n_out, n_pages)
+                if method != "pikepdf":
+                    errors[method] = f"{n_out} statt {n_pages} Seiten" + (
+                        f" ({min(page_errors)[1]})" if page_errors else "")
                 continue
             if len(result) < len(input_bytes):
                 candidates[method] = result
@@ -233,8 +272,15 @@ def compress_all_methods(
             raise
         except Exception as e:
             logger.warning("Kompression '%s' fehlgeschlagen: %s", method, e)
+            if method != "pikepdf":
+                errors[method] = str(e) or type(e).__name__
 
-    return dict(sorted(candidates.items(), key=lambda kv: len(kv[1])))
+    if strict and errors and not candidates:
+        detail = "; ".join(f"{m}: {r}" for m, r in errors.items())
+        raise CompressionFailed(f"Komprimierung fehlgeschlagen ({detail})", errors)
+    ordered = CandidateSet(sorted(candidates.items(), key=lambda kv: len(kv[1])))
+    ordered.errors = errors
+    return ordered
 
 
 # --- parallel page rendering ----------------------------------------------
@@ -251,6 +297,19 @@ def compress_all_methods(
 _PARALLEL_MIN_PAGES = 50
 _compress_pool = None
 _compress_pool_lock = threading.Lock()
+
+
+def _reset_pool_after_fork() -> None:
+    """Child side of ``os.fork()`` only: the pool's threads do not exist in the child, so ``submit`` would never
+    run anything and ``result()`` would block forever. Drop the inherited pool (never shut it down: its queue and
+    locks belong to the parent) and its lock, a new pool is built on demand."""
+    global _compress_pool, _compress_pool_lock
+    _compress_pool = None
+    _compress_pool_lock = threading.Lock()
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_reset_pool_after_fork)
 
 
 def _get_compress_pool():
@@ -273,22 +332,53 @@ def _contiguous_chunks(n: int, k: int):
     return [list(range(i, min(i + size, n))) for i in range(0, n, size)]
 
 
+# A render holds ~7 B/px at once (4 B pdfium bitmap + 3 B PIL image), per concurrent worker.
+_BYTES_PER_PIXEL = 7
+
+
+def _page_scale(page_w, page_h, dpi, config):
+    """``(dpi_rel, target_w, target_h)`` for one page: the render DPI and the output page size in points.
+
+    The ONE place that decides how a page is scaled (used by ``_page_pixels`` and ``_render_one_page``): a page
+    whose displayed long edge exceeds ``config.max_long_edge_pt`` (or whose width exceeds the legacy
+    ``config.max_width_pt``) is shrunk, aspect kept; every other page keeps its physical size and the stated
+    DPI. The pixel budget (``capped_dpi_for_size``) is applied last."""
+    scale = 1.0
+    if config.max_long_edge_pt is not None and max(page_w, page_h) > config.max_long_edge_pt:
+        scale = config.max_long_edge_pt / max(page_w, page_h)
+    if config.max_width_pt is not None and page_w > config.max_width_pt:
+        scale = min(scale, config.max_width_pt / page_w)
+    dpi_rel = dpi if scale == 1.0 else max(1, int(dpi * scale))
+    dpi_rel = capped_dpi_for_size(page_w, page_h, dpi_rel)
+    return dpi_rel, page_w * scale, page_h * scale
+
+
+def _page_pixels(page_w, page_h, dpi, config) -> float:
+    """Pixels of one page as _render_one_page will render it (page scaling + pixel budget)."""
+    dpi_rel, _w, _h = _page_scale(page_w, page_h, dpi, config)
+    return (page_w * dpi_rel / 72.0) * (page_h * dpi_rel / 72.0)
+
+
+def _ram_limited_workers(src, workers, n_pages, dpi, config) -> int:
+    """Cap ``workers`` by the RAM available right now and the largest page's render size, so a stack of
+    huge pages cannot make N concurrent renders exhaust the machine (unknown RAM -> unchanged)."""
+    if cpu.available_ram() <= 0:
+        return workers
+    biggest = 0.0
+    for i in range(n_pages):
+        try:
+            w, h = src.page_size(i)
+        except Exception:
+            continue
+        biggest = max(biggest, _page_pixels(w, h, dpi, config))
+    return cpu.workers_for_ram(workers, int(biggest * _BYTES_PER_PIXEL) + (1 << 20), cpu.available_ram())
+
+
 def _render_one_page(doc, page_index, dpi, method, config, pil_mode):
     """Rasterize + encode a single page → (img_bytes, width, height). Pure: no shared state besides the
     rasterizer's own lock, so it is safe to run on a worker thread (with that thread's session ``doc``)."""
     page_w, page_h = doc.page_size(page_index)
-    if config.max_width_pt is not None and page_w > config.max_width_pt:
-        scale_factor = config.max_width_pt / page_w
-        dpi_rel = max(1, int(dpi * scale_factor))
-        target_width = config.max_width_pt
-        target_height = page_h * scale_factor
-    else:
-        dpi_rel = dpi
-        target_width = page_w
-        target_height = page_h
-    # Same per-page pixel budget as the host's preview renders (pixels.capped_dpi_for_size): the
-    # width clamp alone leaves the height unbounded against an oversized MediaBox.
-    dpi_rel = capped_dpi_for_size(page_w, page_h, dpi_rel)
+    dpi_rel, target_width, target_height = _page_scale(page_w, page_h, dpi, config)
     image = doc.render(page_index, dpi_rel, gray=(pil_mode == "L"))
     buf = io.BytesIO()
     if method in ("jpg", "jpg_color"):
@@ -301,11 +391,11 @@ def _render_one_page(doc, page_index, dpi, method, config, pil_mode):
     return buf.getvalue(), target_width, target_height
 
 
-def _render_chunk(input_bytes, indices, dpi, method, config, pil_mode, cancel=None, user_units=None):
+def _render_chunk(input_bytes, indices, dpi, method, config, pil_mode, cancel=None, page_errors=None):
     """Render a contiguous range of pages on one worker, each chunk on its OWN raster session.
     Checks ``cancel`` per page so a removed node's compression stops promptly."""
     out = []
-    with raster.open_pdf(input_bytes, background=True, user_units=user_units) as doc:
+    with raster.open_pdf(input_bytes, background=True) as doc:
         for page_index in indices:
             if cancel is not None and cancel():
                 raise CompressionCancelled()
@@ -315,7 +405,9 @@ def _render_chunk(input_bytes, indices, dpi, method, config, pil_mode, cancel=No
             except CompressionCancelled:
                 raise
             except Exception as e:
-                logger.warning("Fehler bei Seite %d: %s", page_index, e)
+                logger.warning("Fehler bei Seite %d: %s", page_index + 1, e)
+                if page_errors is not None:  # (page, text); the caller reports the lowest page
+                    page_errors.append((page_index, str(e) or type(e).__name__))
     return out
 
 
@@ -325,13 +417,13 @@ def _render_pdf_as_images(
     method: str = "jpg",
     config: CompressionConfig = DEFAULT_CONFIG,
     cancel=None,
-    user_units=None,
+    page_errors=None,
 ) -> bytes:
     """Renders every page to an image.  Broken pages are skipped.
 
-    Greyscale for "jpg"/"png" (by default); colour (RGB) for "jpg_color".
+    Greyscale for "jpg"/"png"; colour (RGB) for "jpg_color".
 
-    Pages wider than config.max_width_pt are scaled down to that width.
+    Pages whose long edge exceeds config.max_long_edge_pt are scaled down to it (see ``_page_scale``).
     The colorspace, JPEG quality, and PNG compression level are taken from
     ``config`` so that all magic numbers are centralised in CompressionConfig.
     """
@@ -342,50 +434,30 @@ def _render_pdf_as_images(
     else:
         pil_mode = "L" if config.colorspace == "gray" else "RGB"
 
-    if user_units is None:
-        user_units = raster.user_units(input_bytes)
-    with raster.open_pdf(input_bytes, background=True, user_units=user_units) as src:
-        n_pages = src.page_count
-
     # rasterize+encode every page (the slow part) — across workers when it pays off
-    workers = min(cpu.worker_count(), max(1, n_pages))
-    # A thread holding a foreground session must not wait on pool workers (they would queue behind it).
-    if workers <= 1 or n_pages < _PARALLEL_MIN_PAGES or raster.current_thread_holds_foreground():
-        rendered = _render_chunk(input_bytes, range(n_pages), dpi, method, config, pil_mode, cancel, user_units)
+    with raster.open_pdf(input_bytes, background=True) as src:
+        n_pages = src.page_count
+        workers = min(cpu.worker_count(), max(1, n_pages))
+        if workers > 1 and n_pages >= _PARALLEL_MIN_PAGES:
+            workers = _ram_limited_workers(src, workers, n_pages, dpi, config)
+    if workers <= 1 or n_pages < _PARALLEL_MIN_PAGES:
+        rendered = _render_chunk(input_bytes, range(n_pages), dpi, method, config, pil_mode, cancel, page_errors)
     else:
         pool = _get_compress_pool()
         chunks = _contiguous_chunks(n_pages, workers)
-        # Internal stop flag, combined with the caller's cancel predicate (if any). It is set from a
-        # done-callback as soon as any chunk fails, so already-running siblings stop promptly instead
-        # of waiting for the consumer loop below to reach the failed future in submission order.
-        stop = threading.Event()
-        if cancel is None:
-            chunk_cancel = stop.is_set
-        else:
-            def chunk_cancel():
-                return stop.is_set() or cancel()
         rendered = []
-        futures = [pool.submit(_render_chunk, input_bytes, ch, dpi, method, config, pil_mode, chunk_cancel, user_units)
+        stop = threading.Event()  # per call: tells running sibling chunks to stop at their next page
+        cancel_all = (lambda: stop.is_set() or cancel()) if cancel is not None else stop.is_set
+        futures = [pool.submit(_render_chunk, input_bytes, ch, dpi, method, config, pil_mode, cancel_all, page_errors)
                    for ch in chunks]
-
-        def _stop_on_failure(fut):
-            # Cancelled futures (siblings cancelled below) are not failures; CompressionCancelled
-            # is a cooperative cancel, not a failure, so it does not trip the stop flag either.
-            if fut.cancelled():
-                return
-            exc = fut.exception()
-            if exc is not None and not isinstance(exc, CompressionCancelled):
-                stop.set()
-
-        for fut in futures:
-            fut.add_done_callback(_stop_on_failure)
         try:
             for fut in futures:
-                rendered.extend(fut.result())  # CompressionCancelled propagates here
+                rendered.extend(fut.result())  # CompressionCancelled / chunk errors propagate here
         except BaseException:
-            stop.set()  # running siblings see this between pages and return early
+            stop.set()
             for f in futures:
                 f.cancel()  # stop siblings that haven't started instead of letting them run on
+            concurrent.futures.wait(futures)  # running siblings exit at their next page boundary
             raise
 
     # assemble sequentially in page order → byte-identical to the old serial path
@@ -402,6 +474,7 @@ def _assemble_pdf(rendered) -> bytes:
     pdf = pikepdf.Pdf.new()
     shared = {}  # identical page images (repeated blank/stamp pages) are stored once, as fitz did
     for _idx, img_bytes, target_width, target_height in rendered:
+        # SHA-1 is only a dedup key over our own encoder output (not an integrity/security check)
         key = hashlib.sha1(img_bytes).digest()
         if key not in shared:
             shared[key] = _image_xobject(pdf, img_bytes)
@@ -502,7 +575,7 @@ def reencode_pdf_structure(pdf_bytes: bytes) -> bytes:
         return buf.getvalue()
     except Exception as e:
         logger.warning("PDF-Reencode fehlgeschlagen: %s", e)
-        return pdf_bytes
+        return bytes(pdf_bytes)
 
 
 def recompress_with_pikepdf(input_bytes: bytes) -> bytes:
@@ -514,4 +587,4 @@ def recompress_with_pikepdf(input_bytes: bytes) -> bytes:
             return output.getvalue()
     except Exception as e:
         logger.warning("pikepdf-Rekomprimierung fehlgeschlagen: %s", e)
-        return input_bytes
+        return bytes(input_bytes)
