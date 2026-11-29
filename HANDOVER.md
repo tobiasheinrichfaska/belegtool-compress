@@ -21,10 +21,12 @@ Both start at `ca81589` (same code as tag `v0.1.0` apart from docs).
 * There is no `test` branch yet. The owner's rule for code repos is: work branch -> `test` -> `main`,
   with `test` -> `main` only on the owner's instruction. Create `test` from `main` and add it to the CI triggers.
 
-## Questions for the owner (do not decide alone)
-1. Which line is the base (suggestion: PR #1 as base, port the `main`-only items onto it, each with its test).
-2. Python floor: >=3.10 or >=3.12.
-3. When to tag `v0.2.0` and bump the pin in DigitalerUnterlagenOrdner.
+## Decided by the owner (2026-11-29)
+1. **PR #1 is the base.** Port the `main`-only items onto it, each with its test.
+2. **Python floor: >=3.12.**
+
+Still open, ask the owner: when to tag `v0.2.0` and bump the pin in DigitalerUnterlagenOrdner.
+Nothing goes into `main` without the owner's instruction.
 
 ## Bug found on Windows: background threads are not lowered in priority
 Affects PR #1 **and the released tag `v0.1.0`** (pinned by DigitalerUnterlagenOrdner). Not `main`.
@@ -114,7 +116,7 @@ This is more than the ~300 MB RSS measured on Linux. The inputs are not identica
 comparison; if the number matters, measure both platforms with the same generated file. Single runs, no benchmark.
 
 ## Not verified
-* Python 3.10 (not installed on the PC; `main`'s CI covers it).
+* Python 3.10 (not installed on the PC; no longer needed with the >=3.12 floor). Python 3.14 was not run on the PC.
 * RDP / Terminal Server detection inside a real remote session.
 * A real-world scanned PDF: only synthetic documents were used.
 * Floors and sdist jobs were not repeated on Windows.
