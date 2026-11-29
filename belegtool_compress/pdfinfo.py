@@ -102,7 +102,7 @@ def _page_size(page_obj) -> Tuple[float, float]:
         unit = _num(page_obj.get("/UserUnit"))
     except Exception:
         unit = 0.0
-    if unit > 0:
+    if 0 < unit <= _MAX_BOX and max(w, h) * unit <= _MAX_BOX:   # an absurd UserUnit is ignored like an absurd box (no inf/1e32 sizes)
         w, h = w * unit, h * unit
 
     try:
