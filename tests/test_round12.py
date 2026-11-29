@@ -33,6 +33,7 @@ def test_a_failed_foreground_enter_does_not_unregister_what_it_never_registered(
     def interrupted():
         raise KeyboardInterrupt()  # stands for any exception delivered before the registration was counted
 
+    other_epoch = lock.foreground_enter()  # an unrelated, live foreground session: its registration must survive
     monkeypatch.setattr(lock, "foreground_enter", interrupted)
     try:
         raster.open_pdf(make_pdf(pages=1), background=False)
@@ -42,7 +43,9 @@ def test_a_failed_foreground_enter_does_not_unregister_what_it_never_registered(
         pytest.fail("the injected exception was swallowed")
     gc.collect()
     lock._flush()
-    assert lock._fg_waiting == 0 and not lock._pending
+    assert lock._fg_waiting == 1 and not lock._pending, "the half-built session unregistered somebody else's registration"
+    lock.foreground_leave(other_epoch)
+    assert lock._fg_waiting == 0
     assert _background_can_acquire(lock), "a background acquirer is starved by a registration that was never made"
 
 
