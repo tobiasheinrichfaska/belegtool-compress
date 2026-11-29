@@ -55,8 +55,9 @@ class CompressionConfig:
 
     Attributes:
         dpi: Default render DPI for image-based methods (jpg / png).
-        jpeg_quality: JPEG quality (0–95).  Higher = better quality, larger file.
-        png_compress_level: PNG deflate level (0–9).
+        jpeg_quality: JPEG quality (1–100; Pillow advises against values above 95).  Higher = better
+            quality, larger file.
+        png_compress_level: PNG deflate level (-1–9; -1 = zlib default, 0 = stored).
         colorspace: Colorspace string.  "gray" = grayscale (smaller),
             "rgb" = colour (larger but faithful).
         max_long_edge_pt: Pages whose displayed LONG edge exceeds this (default 1240 pt, a little above
@@ -207,7 +208,8 @@ def compress_all_methods(
 
     The set of methods tried is taken from ``config.methods``; defaults are
     ("jpg", "jpg_color", "png", "pikepdf"). ``cancel`` is an optional predicate checked between
-    methods and per page; if it returns True, ``CompressionCancelled`` is raised.
+    methods and per page; if it returns True, ``CompressionCancelled`` is raised. Large documents are
+    rendered on a thread pool, so ``cancel`` is called from worker threads and must be thread-safe.
 
     ``strict`` (default False = historic behaviour: failures log and yield ``{}``): with ``strict=True``
     any non-empty candidate set (``pikepdf`` included) is returned and never raises. ``CompressionFailed``

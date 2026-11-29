@@ -30,7 +30,7 @@ the host application. Origin: split out with its full history from DigitalerUnte
 - Worker count: `BELEG_WORKERS` is clamped to 64; for large documents the pool is further limited to half of the currently available RAM
   (`cpu.available_ram`, `cpu.workers_for_ram`; ~7 bytes per pixel of the largest page per worker; unknown RAM = no cap).
 - `CompressionConfig` centralises DPI (the default of `compress_all_methods(dpi=None)`; an explicit `dpi=` wins), JPEG quality, PNG level, colour space and page scaling; `CompressionCancelled`
-  is raised through the page loop when `cancel()` returns true.
+  is raised through the page loop when `cancel()` returns true. `cancel` is called from the pool's worker threads for large documents, so it must be thread-safe.
 - **Page size is preserved.** The rendered variants keep each page's displayed physical size (A4/A3, landscape and `/Rotate 90`
   pages included) and are rendered at the DPI you ask for. Only a truly oversized sheet - displayed long edge above
   `CompressionConfig.max_long_edge_pt` (default 1240 pt, a little above A3; `None` = never) - is scaled down, aspect kept. The old
@@ -39,8 +39,10 @@ the host application. Origin: split out with its full history from DigitalerUnte
   DPI, so their variants are about 2x larger than before for A4 landscape and up to 4x for A3-sized sheets and more of them may no longer be smaller than the source (lower
   the DPI in that case).
 - **Hostile page boxes (accepted risk).** The per-page pixel budget has a floor of 1 DPI, so a deliberately hostile MediaBox far beyond the PDF
-  limit of 14400 pt (above ~4.6e5 pt per side) can still be rendered at up to ~190 MP (the backend's 256 MP hard cap applies) before the
-  page fails cleanly (`CompressionFailed` with `strict=True`). Do not feed untrusted PDFs to an unsandboxed process with little RAM.
+  limit of 14400 pt can still be rendered far beyond the budget: for a square page the 64 MP budget is first exceeded at ~5.8e5 pt per side
+  (a 1 DPI render of L x L pt is (L/72)^2 pixels), ~193 MP at 1e6 pt, and the backend's 256 MP hard cap (~1.15e6 pt; a `/UserUnit` multiplies the side) fails the page cleanly
+  (`CompressionFailed` with `strict=True`). The default config does not help: `max_long_edge_pt` only fixes the OUTPUT page size, while the render DPI is
+  `max(1, int(dpi * scale))`, so for such a page it stays at the floor of 1 and the bitmap is rendered unscaled first. Do not feed untrusted PDFs to an unsandboxed process with little RAM.
 - Large documents (>= 50 pages) rasterise on a capped, below-normal-priority thread pool (`cpu.py`:
   `worker_count`, `set_current_thread_below_normal`, `SystemCpuSampler`, RDP-aware caps, `BELEG_WORKERS` override).
   pdfium is not thread safe, so every rasterizer call runs under one process-wide **priority lock**; the pool
@@ -95,8 +97,8 @@ Dependencies: pypdfium2, Pillow, pikepdf, pypdf.
 Rasterizing uses **pypdfium2** (BSD-3-Clause / Apache-2.0; the wheel bundles the pdfium binary under BSD-3-Clause and
 permissive third-party licences, listed in the wheel's `dist-info/licenses/`). PyMuPDF/MuPDF (AGPL-3.0 / Artifex
 commercial) is **not a dependency** of the library; it is only the optional parity oracle of the tests
-(`pip install .[oracle]` = PyMuPDF + numpy). Without PyMuPDF / numpy the test modules that need them are **skipped** at collection (they
-report `SKIPPED`, never `ERROR`); the pdfium, pdfinfo, cpu, strict-mode and standalone tests run regardless. `python -W error -m pytest` is green. Measured parity with PyMuPDF: `docs/pdfium-spike.md` in the main repository.
+(`pip install .[oracle]` = PyMuPDF + numpy). Without PyMuPDF / numpy the tests that need them are **skipped** (they
+report `SKIPPED`, never `ERROR`; the parity modules at collection, the numpy-scalar checks per test); the pdfium, pdfinfo, cpu, strict-mode and standalone tests run regardless. `python -W error -m pytest` is green. Measured parity with PyMuPDF: `docs/pdfium-spike.md` in the main repository.
 
 ## License
 

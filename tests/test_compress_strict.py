@@ -7,12 +7,11 @@ every render method errored (or the source is unreadable) raises ``CompressionFa
 where the methods worked and simply found no gain still returns ``{}``.
 """
 import io
+import random
 
 import pikepdf
 import pytest
 from PIL import Image
-
-np = pytest.importorskip("numpy")
 
 import belegtool_compress
 from belegtool_compress import compress as C
@@ -22,8 +21,8 @@ from belegtool_compress import CompressionFailed
 def _noisy_pdf(*, userunit_page2=None, password=None) -> bytes:
     pdf = pikepdf.Pdf.new()
     for i in range(2):
-        arr = (np.random.RandomState(i).rand(600, 600, 3) * 255).astype("uint8")
-        im = pikepdf.Stream(pdf, Image.fromarray(arr).tobytes())
+        noise = random.Random(i).randbytes(600 * 600 * 3)      # incompressible, no numpy needed
+        im = pikepdf.Stream(pdf, Image.frombytes("RGB", (600, 600), noise).tobytes())
         im.Type = pikepdf.Name.XObject
         im.Subtype = pikepdf.Name.Image
         im.Width = 600
