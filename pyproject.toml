@@ -17,7 +17,7 @@ dependencies = ["pypdfium2>=5.15,<6", "Pillow>=10.3", "pikepdf>=8.7", "pypdf>=4.
 
 [project.optional-dependencies]
 oracle = ["PyMuPDF", "numpy"]          # parity oracle + fixture generator for the tests (AGPL-3.0 / Artifex; not a runtime dependency)
-dev = ["pytest", "PyMuPDF", "numpy"]
+dev = ["pytest", "pytest-timeout", "PyMuPDF", "numpy"]
 
 [tool.setuptools]
 packages = ["belegtool_compress"]

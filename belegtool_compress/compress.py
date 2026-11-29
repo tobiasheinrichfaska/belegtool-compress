@@ -459,6 +459,7 @@ def _assemble_pdf(rendered) -> bytes:
     pdf = pikepdf.Pdf.new()
     shared = {}  # identical page images (repeated blank/stamp pages) are stored once, as fitz did
     for _idx, img_bytes, target_width, target_height in rendered:
+        # SHA-1 is only a dedup key over our own encoder output (not an integrity/security check)
         key = hashlib.sha1(img_bytes).digest()
         if key not in shared:
             shared[key] = _image_xobject(pdf, img_bytes)

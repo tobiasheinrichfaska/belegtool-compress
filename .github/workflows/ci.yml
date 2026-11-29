@@ -49,10 +49,10 @@ jobs:
       - name: Install the dependency floors
         run: |
           python -m pip install --upgrade pip
-          python -m pip install "pypdfium2==5.15.2" "Pillow==10.3.0" "pikepdf==8.7.0" "pypdf==4.0.0"
+          python -m pip install "pypdfium2==5.15.0" "Pillow==10.3.0" "pikepdf==8.7.0" "pypdf==4.0.0"
           python -m pip install -e .[dev]
       - name: Verify the floors are what is installed
         run: |
-          python -c "import importlib.metadata as m; v={n: m.version(n) for n in ('pypdfium2','Pillow','pikepdf','pypdf')}; print(v); assert v == {'pypdfium2': '5.15.2', 'Pillow': '10.3.0', 'pikepdf': '8.7.0', 'pypdf': '4.0.0'}, v"
+          python -c "import importlib.metadata as m; v={n: m.version(n) for n in ('pypdfium2','Pillow','pikepdf','pypdf')}; print(v); assert v == {'pypdfium2': '5.15.0', 'Pillow': '10.3.0', 'pikepdf': '8.7.0', 'pypdf': '4.0.0'}, v"
       - name: Tests
         run: python -W error -m pytest
