@@ -22,10 +22,13 @@ def test_compress_pdf_bytes_returns_valid_smaller_pdf():
 
 def test_compress_pdf_bytes_keeps_original_when_no_gain():
     """A tiny PDF that cannot shrink is returned unchanged (never larger)."""
-    tiny = create_valid_pdf(pages=1)
-    result = compress_pdf_bytes(tiny, dpi=72)
-    assert isinstance(result, bytes)
-    assert len(result) <= len(tiny)
+    import pikepdf
+    pdf = pikepdf.new()
+    pdf.add_blank_page(page_size=(200, 200))
+    buf = io.BytesIO()
+    pdf.save(buf)
+    tiny = buf.getvalue()
+    assert compress_pdf_bytes(tiny, dpi=72) == tiny
 
 
 def test_compress_render_giant_page_is_bounded(monkeypatch):
@@ -87,3 +90,17 @@ def test_compress_all_methods_drops_candidates_that_lose_pages(monkeypatch):
     for method, data in results.items():
         assert len(PdfReader(io.BytesIO(data)).pages) == 3, (
             f"Methode {method} liefert ein um Seiten gekürztes PDF")
+
+
+def test_structure_helpers_reject_non_bytes_and_accept_memoryview_round14():
+    import pytest
+    from belegtool_compress import pdfinfo
+    from belegtool_compress.compress import recompress_with_pikepdf, reencode_pdf_structure
+    pdf = create_valid_pdf(pages=2)
+    for fn in (reencode_pdf_structure, recompress_with_pikepdf):
+        for bad in (None, "x", 5):
+            with pytest.raises(TypeError):
+                fn(bad)
+        assert len(PdfReader(io.BytesIO(fn(memoryview(pdf)))).pages) == 2
+    assert pdfinfo.page_count(memoryview(pdf)) == 2
+    assert len(pdfinfo.page_dims(memoryview(pdf))) == 2

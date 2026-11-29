@@ -565,6 +565,10 @@ def _image_xobject(pdf, img_bytes: bytes):
 
 
 def reencode_pdf_structure(pdf_bytes: bytes) -> bytes:
+    """Rewrites the PDF structure with pypdf (no image re-rendering); on failure the input is returned unchanged.
+
+    Raises ``TypeError`` for non-bytes-like input."""
+    pdf_bytes = _check_input(pdf_bytes)
     try:
         reader = PdfReader(io.BytesIO(pdf_bytes))
         writer = PdfWriter()
@@ -579,7 +583,10 @@ def reencode_pdf_structure(pdf_bytes: bytes) -> bytes:
 
 
 def recompress_with_pikepdf(input_bytes: bytes) -> bytes:
-    """Structurally recompresses a PDF using pikepdf (no image re-rendering)."""
+    """Structurally recompresses a PDF using pikepdf (no image re-rendering); on failure the input is returned unchanged.
+
+    Raises ``TypeError`` for non-bytes-like input."""
+    input_bytes = _check_input(input_bytes)
     try:
         with pikepdf.open(io.BytesIO(input_bytes)) as pdf:
             output = io.BytesIO()
