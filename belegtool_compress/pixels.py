@@ -17,6 +17,9 @@ MAX_RENDER_PIXELS = 64_000_000
 
 def capped_dpi_for_size(width_pt: float, height_pt: float, dpi: int) -> int:
     """Clamp ``dpi`` down so a ``width_pt`` x ``height_pt`` page renders within MAX_RENDER_PIXELS."""
+    # Non-finite sizes (nan/inf) are treated like px <= 0: invalid, so dpi is returned unchanged.
+    if not (math.isfinite(width_pt) and math.isfinite(height_pt)):
+        return dpi
     px = (width_pt * dpi / 72.0) * (height_pt * dpi / 72.0)
     if px <= MAX_RENDER_PIXELS or px <= 0:
         return dpi

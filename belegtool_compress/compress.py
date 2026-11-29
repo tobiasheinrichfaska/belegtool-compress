@@ -5,8 +5,8 @@ import hashlib
 import io
 import logging
 import threading
-from dataclasses import dataclass
-from typing import Tuple
+from dataclasses import dataclass, replace
+from typing import Optional, Tuple
 from pypdf import PdfReader, PdfWriter
 import pikepdf
 
@@ -48,6 +48,8 @@ class CompressionConfig:
 
 # Module-level default used by all public entry points.
 DEFAULT_CONFIG = CompressionConfig()
+_IMAGE_METHODS = ("jpg", "jpg_color", "png")
+_KNOWN_METHODS = _IMAGE_METHODS + ("pikepdf",)
 
 
 def compress_pdf_bytes(input_bytes: bytes, dpi: int = 150, method: str = "jpg") -> bytes:
@@ -60,7 +62,13 @@ def compress_pdf_bytes(input_bytes: bytes, dpi: int = 150, method: str = "jpg") 
 
     Valid method values: "jpg" (lossy JPEG, grayscale), "png" (PNG, grayscale).
     """
-    rendered = _render_pdf_as_images(input_bytes, dpi=dpi, method=method)
+    if method not in _IMAGE_METHODS:
+        raise ValueError(f"Unbekannte Komprimierungsmethode: {method}")
+    try:
+        rendered = _render_pdf_as_images(input_bytes, dpi=dpi, method=method)
+    except raster.RasterError as e:  # unreadable source: keep the input unchanged
+        logger.warning("Kompression übersprungen (Quelle nicht lesbar): %s", e)
+        return input_bytes
     reencoded = reencode_pdf_structure(rendered)
     # Guard against silent page loss: _render_pdf_as_images omits any page that fails to
     # render, so a smaller result could have *fewer* pages than the source. Never return a
@@ -90,7 +98,7 @@ class CompressionCancelled(Exception):
 def compress_all_methods(
     input_bytes: bytes,
     dpi: int = DEFAULT_CONFIG.dpi,
-    config: CompressionConfig = DEFAULT_CONFIG,
+    config: Optional[CompressionConfig] = None,
     cancel=None,
 ) -> dict:
     """Run every available compression method and return {method_name: bytes}.
@@ -101,7 +109,13 @@ def compress_all_methods(
     The set of methods tried is taken from ``config.methods``; defaults are
     ("jpg", "jpg_color", "png", "pikepdf"). ``cancel`` is an optional predicate checked between
     methods and per page; if it returns True, ``CompressionCancelled`` is raised.
+    ``dpi`` is used only when no ``config`` is given; otherwise ``config.dpi`` applies.
     """
+    if config is None:
+        config = replace(DEFAULT_CONFIG, dpi=dpi)
+    unknown = [m for m in config.methods if m not in _KNOWN_METHODS]
+    if unknown:
+        raise ValueError(f"Unbekannte Komprimierungsmethode: {unknown[0]}")
     candidates = {}
     # Source page count, for the truncation guard below. If even counting fails,
     # the input is too broken to compress safely — offer nothing.
@@ -120,7 +134,7 @@ def compress_all_methods(
             if method == "pikepdf":
                 result = recompress_with_pikepdf(input_bytes)
             else:
-                result = _render_pdf_as_images(input_bytes, dpi=dpi, method=method,
+                result = _render_pdf_as_images(input_bytes, dpi=config.dpi, method=method,
                                                config=config, cancel=cancel)
                 result = reencode_pdf_structure(result)
             # Never offer a truncated candidate: _render_pdf_as_images SKIPS a page
@@ -184,7 +198,7 @@ def _render_one_page(doc, page_index, dpi, method, config, pil_mode):
     page_w, page_h = doc.page_size(page_index)
     if config.max_width_pt is not None and page_w > config.max_width_pt:
         scale_factor = config.max_width_pt / page_w
-        dpi_rel = int(dpi * scale_factor)
+        dpi_rel = max(1, int(dpi * scale_factor))
         target_width = config.max_width_pt
         target_height = page_h * scale_factor
     else:
@@ -262,7 +276,7 @@ def _render_pdf_as_images(
         try:
             for fut in futures:
                 rendered.extend(fut.result())  # CompressionCancelled propagates here
-        except CompressionCancelled:
+        except BaseException:
             for f in futures:
                 f.cancel()  # stop siblings that haven't started instead of letting them run on
             raise

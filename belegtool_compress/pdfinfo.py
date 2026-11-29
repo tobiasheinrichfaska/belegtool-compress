@@ -87,16 +87,13 @@ def _page_size(page_obj) -> Tuple[float, float]:
     media = _box(_inherited(page_obj, "/MediaBox"))
     if not _usable(media):
         media = _DEFAULT_BOX
-    crop_obj = _inherited(page_obj, "/CropBox")
-    if crop_obj is not None:
-        crop = _box(crop_obj)
-        if crop is not None:
-            crop = (max(media[0], crop[0]), max(media[1], crop[1]),
-                    min(media[2], crop[2]), min(media[3], crop[3]))
-    else:
-        crop = media
-    if not _usable(crop):
-        crop = _DEFAULT_BOX
+    crop = media  # invalid or non-intersecting CropBox falls back to MediaBox
+    crop_box = _box(_inherited(page_obj, "/CropBox"))
+    if crop_box is not None:
+        inter = (max(media[0], crop_box[0]), max(media[1], crop_box[1]),
+                 min(media[2], crop_box[2]), min(media[3], crop_box[3]))
+        if _usable(inter):
+            crop = inter
     w, h = crop[2] - crop[0], crop[3] - crop[1]
 
     try:

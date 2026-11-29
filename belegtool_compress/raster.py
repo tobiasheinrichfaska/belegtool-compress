@@ -75,6 +75,18 @@ class PriorityLock:
             self._busy = False
             self._cv.notify_all()
 
+    def try_acquire(self) -> bool:
+        """Non-blocking acquire (for ``__del__``, which may run on a thread that already holds the lock)."""
+        if not self._cv.acquire(blocking=False):
+            return False
+        try:
+            if self._busy:
+                return False
+            self._busy = True
+            return True
+        finally:
+            self._cv.release()
+
     def foreground_enter(self) -> None:
         """Register a foreground *session*: background work waits until every such session has left, so an
         interactive page (open + size + render = several acquisitions) is not interleaved with background renders."""
@@ -252,6 +264,14 @@ class _PdfiumSession:
             self._leave_foreground()
 
     def __del__(self):  # a leaked foreground session must never starve background work for good
+        try:  # close the document under the lock, or pypdfium2's finalizer frees it outside PDFIUM_LOCK
+            if self._pdf is not None and PDFIUM_LOCK.try_acquire():
+                try:
+                    self._close_locked()
+                finally:
+                    PDFIUM_LOCK.release()
+        except Exception:
+            pass
         try:
             self._leave_foreground()
         except Exception:

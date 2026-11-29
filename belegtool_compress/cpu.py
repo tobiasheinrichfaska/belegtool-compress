@@ -68,8 +68,12 @@ def worker_count(
     Always at least 1 (so a single-core box still makes progress).
     """
     override = env.get("BELEG_WORKERS", "").strip()
-    if override.isdigit() and int(override) >= 1:
-        return int(override)
+    try:
+        # isdigit() also accepts e.g. "²", which int() rejects; ignore anything int() can't parse.
+        if int(override) >= 1:
+            return int(override)
+    except ValueError:
+        pass
     cores = cpu_count if cpu_count is not None else (os.cpu_count() or 2)
     cap = CAP_REMOTE if (is_remote_session() if remote is None else remote) else CAP_LOCAL
     return max(1, min(cap, cores - 1))
@@ -133,11 +137,12 @@ class SystemCpuSampler:
             return None
 
     def load(self) -> float:
-        sample = self._reader()
-        if sample is None:
-            return 0.0  # unknown → assume idle (don't throttle blindly)
-        idle_t, kernel_t, user_t = sample
         with self._lock:
+            # Sample inside the lock so concurrent callers store baselines in read order.
+            sample = self._reader()
+            if sample is None:
+                return 0.0  # unknown → assume idle (don't throttle blindly)
+            idle_t, kernel_t, user_t = sample
             prev = self._prev
             self._prev = sample
         if prev is None:
