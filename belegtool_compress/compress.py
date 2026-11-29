@@ -34,6 +34,7 @@ class CompressionConfig:
         max_width_pt: Pages wider than this are scaled down to this width
             before rendering.  Set to None to disable downscaling.
         methods: Tuple of method keys tried by compress_all_methods.
+        max_pages: Page limit (default 500); None disables it.
     """
     dpi: int = 150
     jpeg_quality: int = 60        # grayscale JPEG ("jpg")
@@ -44,6 +45,22 @@ class CompressionConfig:
     # "jpg"/"png" follow ``colorspace`` (grayscale by default); "jpg_color" keeps colour; "pikepdf" is
     # structural-only (no re-render, colour preserved).
     methods: Tuple[str, ...] = ("jpg", "jpg_color", "png", "pikepdf")
+    # Inputs with more pages are refused with PageLimitExceeded before any rendering; None = unlimited.
+    max_pages: Optional[int] = 500
+
+
+DEFAULT_MAX_PAGES = 500
+
+
+class PageLimitExceeded(ValueError):
+    """The input has more pages than ``max_pages`` allows; raised before any rendering."""
+
+
+def _check_page_limit(n_pages: int, max_pages: Optional[int]) -> None:
+    if max_pages is not None and n_pages > max_pages:
+        raise PageLimitExceeded(
+            f"PDF hat {n_pages} Seiten, erlaubt sind höchstens {max_pages} "
+            f"(max_pages={max_pages}; mit max_pages=None oder einem höheren Wert aufhebbar)")
 
 
 # Module-level default used by all public entry points.
@@ -52,7 +69,8 @@ _IMAGE_METHODS = ("jpg", "jpg_color", "png")
 _KNOWN_METHODS = _IMAGE_METHODS + ("pikepdf",)
 
 
-def compress_pdf_bytes(input_bytes: bytes, dpi: int = 150, method: str = "jpg") -> bytes:
+def compress_pdf_bytes(input_bytes: bytes, dpi: int = 150, method: str = "jpg",
+                       max_pages: Optional[int] = DEFAULT_MAX_PAGES) -> bytes:
     """Render-based compression followed by structural re-encode.
 
     Renders every page at the given DPI using ``method`` ("jpg" or "png"),
@@ -62,11 +80,22 @@ def compress_pdf_bytes(input_bytes: bytes, dpi: int = 150, method: str = "jpg") 
 
     Valid method values: "jpg" (lossy JPEG), "png" (PNG), "jpg_color" (colour JPEG).
     "jpg"/"png" render in grayscale unless a config sets another colorspace.
+
+    Raises ``PageLimitExceeded`` (before rendering) when the input has more than ``max_pages`` pages
+    (default 500; ``None`` = unlimited).
     """
     if method not in _IMAGE_METHODS:
         raise ValueError(f"Unbekannte Komprimierungsmethode: {method}")
+    if max_pages is not None:
+        try:
+            n_src = _strict_page_count(input_bytes)
+        except Exception:
+            n_src = None  # unreadable: handled by the normal fallbacks below
+        if n_src is not None:
+            _check_page_limit(n_src, max_pages)
     try:
-        rendered = _render_pdf_as_images(input_bytes, dpi=dpi, method=method)
+        units = raster.user_units(input_bytes)  # parsed once, shared by every worker session
+        rendered = _render_pdf_as_images(input_bytes, dpi=dpi, method=method, user_units=units)
     except raster.RasterError as e:  # unreadable source: keep the input unchanged
         logger.warning("Kompression übersprungen (Quelle nicht lesbar): %s", e)
         return input_bytes
@@ -128,9 +157,11 @@ def compress_all_methods(
     except Exception as e:
         logger.warning("Kompression übersprungen (Quelle nicht lesbar): %s", e)
         return {}
+    _check_page_limit(n_pages, config.max_pages)
     if n_pages == 0:
         return {}  # nothing to compress (a page-less document is never "smaller")
 
+    units = raster.user_units(input_bytes)  # once per call, shared by all methods and workers
     for method in config.methods:
         if cancel is not None and cancel():
             raise CompressionCancelled()
@@ -139,7 +170,7 @@ def compress_all_methods(
                 result = recompress_with_pikepdf(input_bytes)
             else:
                 result = _render_pdf_as_images(input_bytes, dpi=config.dpi, method=method,
-                                               config=config, cancel=cancel)
+                                               config=config, cancel=cancel, user_units=units)
                 result = reencode_pdf_structure(result)
             # Never offer a truncated candidate: _render_pdf_as_images SKIPS a page
             # that fails to rasterize, so a "smaller" result can be smaller because
@@ -224,11 +255,11 @@ def _render_one_page(doc, page_index, dpi, method, config, pil_mode):
     return buf.getvalue(), target_width, target_height
 
 
-def _render_chunk(input_bytes, indices, dpi, method, config, pil_mode, cancel=None):
+def _render_chunk(input_bytes, indices, dpi, method, config, pil_mode, cancel=None, user_units=None):
     """Render a contiguous range of pages on one worker, each chunk on its OWN raster session.
     Checks ``cancel`` per page so a removed node's compression stops promptly."""
     out = []
-    with raster.open_pdf(input_bytes, background=True) as doc:
+    with raster.open_pdf(input_bytes, background=True, user_units=user_units) as doc:
         for page_index in indices:
             if cancel is not None and cancel():
                 raise CompressionCancelled()
@@ -248,6 +279,7 @@ def _render_pdf_as_images(
     method: str = "jpg",
     config: CompressionConfig = DEFAULT_CONFIG,
     cancel=None,
+    user_units=None,
 ) -> bytes:
     """Renders every page to an image.  Broken pages are skipped.
 
@@ -264,13 +296,15 @@ def _render_pdf_as_images(
     else:
         pil_mode = "L" if config.colorspace == "gray" else "RGB"
 
-    with raster.open_pdf(input_bytes, background=True) as src:
+    if user_units is None:
+        user_units = raster.user_units(input_bytes)
+    with raster.open_pdf(input_bytes, background=True, user_units=user_units) as src:
         n_pages = src.page_count
 
     # rasterize+encode every page (the slow part) — across workers when it pays off
     workers = min(cpu.worker_count(), max(1, n_pages))
     if workers <= 1 or n_pages < _PARALLEL_MIN_PAGES:
-        rendered = _render_chunk(input_bytes, range(n_pages), dpi, method, config, pil_mode, cancel)
+        rendered = _render_chunk(input_bytes, range(n_pages), dpi, method, config, pil_mode, cancel, user_units)
     else:
         pool = _get_compress_pool()
         chunks = _contiguous_chunks(n_pages, workers)
@@ -284,7 +318,7 @@ def _render_pdf_as_images(
             def chunk_cancel():
                 return stop.is_set() or cancel()
         rendered = []
-        futures = [pool.submit(_render_chunk, input_bytes, ch, dpi, method, config, pil_mode, chunk_cancel)
+        futures = [pool.submit(_render_chunk, input_bytes, ch, dpi, method, config, pil_mode, chunk_cancel, user_units)
                    for ch in chunks]
 
         def _stop_on_failure(fut):

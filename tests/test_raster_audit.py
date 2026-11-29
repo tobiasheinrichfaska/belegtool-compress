@@ -244,38 +244,38 @@ def test_background_wait_honours_own_count_decremented_during_wait():
     assert lock._fg_waiting == 0
 
 
-def test_user_units_parses_once_across_threads(monkeypatch):
-    import threading
-    import time
-
+def test_user_units_parsed_once_per_compress_call_with_parallel_workers(monkeypatch):
     import pikepdf
 
-    raw = bytes(bytearray(make_pdf() + b"\n% UserUnit\n"))  # fresh object, marked so the parse path runs
+    from belegtool_compress import compress as cpb
+
+    raw = make_pdf(pages=6) + b"\n% UserUnit\n"  # marker makes the parse path run
     calls = []
     real_open = pikepdf.open
 
     def counting_open(*args, **kwargs):
         calls.append(1)
-        time.sleep(0.05)  # widen the race window so unguarded workers would all reach the parse
         return real_open(*args, **kwargs)
 
     monkeypatch.setattr(pikepdf, "open", counting_open)
-    monkeypatch.setattr(raster, "_UU_CACHE", [])
-    barrier = threading.Barrier(4)
-    results = []
+    monkeypatch.setattr(cpb, "_PARALLEL_MIN_PAGES", 2)
+    monkeypatch.setattr(cpb.cpu, "worker_count", lambda: 3)
+    monkeypatch.setattr(cpb, "_strict_page_count", lambda data: 6)
+    cpb.compress_pdf_bytes(raw, dpi=36)
+    assert len(calls) == 1  # one parse; workers reuse the precomputed tuple
+    assert not hasattr(raster, "_UU_CACHE") and not hasattr(raster, "_UU_LOCK")
 
-    def worker():
-        barrier.wait(5)
-        results.append(raster._user_units(raw))
 
-    threads = [threading.Thread(target=worker, daemon=True) for _ in range(4)]
-    for th in threads:
-        th.start()
-    for th in threads:
-        th.join(10)
-    assert not any(th.is_alive() for th in threads)
-    assert len(calls) == 1
-    assert len(results) == 4 and all(r == results[0] for r in results)
+def test_open_pdf_uses_given_user_units_without_parsing(monkeypatch):
+    import pikepdf
+
+    raw = make_pdf() + b"\n% UserUnit\n"
+    monkeypatch.setattr(pikepdf, "open", lambda *a, **k: (_ for _ in ()).throw(AssertionError("parsed")))
+    with raster.open_pdf(raw, user_units=(2.0,)) as s:
+        w, _h = s.page_size(0)
+    with raster.open_pdf(raw, user_units=()) as s:
+        w1, _ = s.page_size(0)
+    assert abs(w - 2 * w1) < 1e-6
 
 
 def test_background_open_still_yields_to_foreground_of_other_thread():

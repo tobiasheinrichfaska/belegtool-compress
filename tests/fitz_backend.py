@@ -50,7 +50,7 @@ class _FitzSession:
 class FitzBackend:
     name = "pymupdf"
 
-    def open(self, raw, background=None):
+    def open(self, raw, background=None, user_units=None):
         return _FitzSession(raw)
 
 

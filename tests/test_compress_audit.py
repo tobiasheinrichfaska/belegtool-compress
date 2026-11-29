@@ -63,7 +63,7 @@ def test_failing_chunk_stops_running_siblings_without_cancel(monkeypatch):
     stopped_by_cancel = {}
     deadline_s = 10.0  # safety net only; a correct implementation never gets near it
 
-    def chunk(input_bytes, indices, dpi, method, config, pil_mode, cancel=None):
+    def chunk(input_bytes, indices, dpi, method, config, pil_mode, cancel=None, user_units=None):
         idx = indices[0]
         started[idx].set()
         if idx == 0:
@@ -111,7 +111,7 @@ def test_failing_chunk_stops_later_chunks_before_slow_chunk_finishes(monkeypatch
     slow_chunk_released_by_test = []
     deadline_s = 10.0  # safety net only; a correct implementation never gets near it
 
-    def chunk(input_bytes, indices, dpi, method, config, pil_mode, cancel=None):
+    def chunk(input_bytes, indices, dpi, method, config, pil_mode, cancel=None, user_units=None):
         idx = indices[0]
         running[idx].set()
         if idx == 0:
@@ -181,7 +181,7 @@ def test_compress_all_methods_honors_config_dpi(monkeypatch):
     data = create_valid_pdf(pages=1)
     seen = []
 
-    def fake_render(input_bytes, dpi, method, config=None, cancel=None):
+    def fake_render(input_bytes, dpi, method, config=None, cancel=None, user_units=None):
         seen.append(dpi)
         return input_bytes
 

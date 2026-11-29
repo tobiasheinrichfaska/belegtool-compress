@@ -37,11 +37,14 @@ Dependencies: pypdfium2, Pillow, pikepdf, pypdf.
 ## Limits
 
 - Pixels per rendered page are capped at 64 MP (`MAX_RENDER_PIXELS`, enforced by `pixels.py`). This is the only
-  size guard: there is **no page-count cap and no total-work cap**.
+  pixel guard.
+- Page count is capped at `DEFAULT_MAX_PAGES = 500`: larger inputs raise `PageLimitExceeded` (a `ValueError`)
+  before any rendering. Override with `compress_pdf_bytes(..., max_pages=N)` or
+  `CompressionConfig(max_pages=N)` for `compress_all_methods`; `None` means unlimited. There is still
+  **no time or total-work cap**.
 - The structural pass (`recompress_flate`) costs time linearly in the inflated size of the streams, so a small
   file can still expand into a large amount of work.
-- Callers that process untrusted PDFs must enforce their own page and time budgets (for example, reject files above
-  a page limit, run each job with a timeout or in a subprocess, and cancel via the `cancel` callback).
+- Callers that process untrusted PDFs must enforce their own page and time budgets (for example, run each job with a timeout or in a subprocess, and cancel via the `cancel` callback).
 
 ## Licensing note - rasterizer
 

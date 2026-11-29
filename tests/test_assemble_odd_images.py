@@ -14,8 +14,6 @@ from PIL import Image, ImageDraw
 
 from belegtool_compress import compress as cmp
 
-fitz = pytest.importorskip("fitz")
-
 
 def _base():
     im = Image.new("RGB", (300, 200), (240, 240, 240))
@@ -40,6 +38,7 @@ def _odd_images():
 
 @pytest.mark.parametrize("name", sorted(_odd_images()))
 def test_assemble_handles_unusual_image_modes(name):
+    fitz = pytest.importorskip("fitz")  # only the render check needs PyMuPDF
     fmt, img, kw = _odd_images()[name]
     buf = io.BytesIO()
     img.save(buf, format=fmt, **kw)

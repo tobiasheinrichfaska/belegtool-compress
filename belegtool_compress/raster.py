@@ -145,32 +145,26 @@ def _drain_deferred() -> None:
 
 # --------------------------------------------------------------------------- /UserUnit (per document, once)
 
-_UU_LOCK = threading.Lock()  # guards the check+parse+insert of _UU_CACHE (not PDFIUM_LOCK: no pdfium work here)
-_UU_CACHE: list = []  # [(raw, units)] newest last; holds a strong ref so ``is`` identity can't be recycled
-_UU_MAX = 4
-
-
 def _user_units(raw: bytes) -> Tuple[float, ...]:
-    """Per-page /UserUnit (1.0 when absent). Costs a pikepdf parse only for documents that contain the
-    literal ``UserUnit`` or object streams (where a page dict may hide); looked up once per bytes object.
-    The check and the parse run under one lock, so parallel workers sharing a bytes object parse it once."""
-    with _UU_LOCK:
-        for cached_raw, units in _UU_CACHE:
-            if cached_raw is raw:
-                return units
-        units: Tuple[float, ...] = ()
-        if b"UserUnit" in raw or b"ObjStm" in raw:
-            try:
-                import pikepdf
-                with pikepdf.open(io.BytesIO(raw), suppress_warnings=True) as pdf:
-                    units = tuple(_unit_of(p.obj) for p in pdf.pages)
-            except Exception:
-                units = ()
-        if all(u == 1.0 for u in units):
+    """Per-page /UserUnit (1.0 when absent; ``()`` when all pages are 1.0). Costs a pikepdf parse only for
+    documents that contain the literal ``UserUnit`` or object streams (where a page dict may hide).
+    No global cache: callers that open ``raw`` several times compute this once and pass it to ``open_pdf``."""
+    units: Tuple[float, ...] = ()
+    if b"UserUnit" in raw or b"ObjStm" in raw:
+        try:
+            import pikepdf
+            with pikepdf.open(io.BytesIO(raw), suppress_warnings=True) as pdf:
+                units = tuple(_unit_of(p.obj) for p in pdf.pages)
+        except Exception:
             units = ()
-        _UU_CACHE.append((raw, units))
-        del _UU_CACHE[:-_UU_MAX]
+    if all(u == 1.0 for u in units):
+        units = ()
     return units
+
+
+def user_units(raw: bytes) -> Tuple[float, ...]:
+    """Public helper: the value to pass as ``open_pdf(raw, user_units=...)`` (one parse per call)."""
+    return _user_units(raw) if raw else ()
 
 
 def _unit_of(page_obj) -> float:
@@ -192,10 +186,9 @@ def _pdfium():
 
 
 class _PdfiumSession:
-    def __init__(self, raw: bytes, background: Optional[bool]):
+    def __init__(self, raw: bytes, background: Optional[bool], user_units: Optional[Tuple[float, ...]] = None):
         self._bg = cpu.is_background_thread() if background is None else bool(background)
-        self._raw = raw
-        self._units = _user_units(raw) if raw else ()
+        self._units = (_user_units(raw) if raw else ()) if user_units is None else tuple(user_units)
         self._pdf = None
         self._fg = not self._bg
         self._fg_cell = None
@@ -344,8 +337,9 @@ class PdfiumBackend:
     """Production backend: pypdfium2 (BSD-3/Apache-2.0) under the process-wide ``PDFIUM_LOCK``."""
     name = "pdfium"
 
-    def open(self, raw: bytes, background: Optional[bool] = None) -> _PdfiumSession:
-        return _PdfiumSession(raw, background)
+    def open(self, raw: bytes, background: Optional[bool] = None,
+             user_units: Optional[Tuple[float, ...]] = None) -> _PdfiumSession:
+        return _PdfiumSession(raw, background, user_units)
 
 
 # --------------------------------------------------------------------------- selection
@@ -368,8 +362,14 @@ def get_backend(name: Optional[str] = None):
     return factory()
 
 
-def open_pdf(raw: bytes, background: Optional[bool] = None):
-    """Open ``raw`` with the selected backend. Raises ``RasterError`` for unusable input."""
+def open_pdf(raw: bytes, background: Optional[bool] = None,
+             user_units: Optional[Tuple[float, ...]] = None):
+    """Open ``raw`` with the selected backend. Raises ``RasterError`` for unusable input.
+
+    ``user_units`` is a precomputed ``user_units(raw)`` result; ``None`` parses it for this session."""
     if not raw:
         raise RasterError("leeres PDF")
-    return get_backend().open(raw, background)
+    backend = get_backend()
+    if user_units is None:
+        return backend.open(raw, background)
+    return backend.open(raw, background, user_units)
