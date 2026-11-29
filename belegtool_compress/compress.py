@@ -141,12 +141,13 @@ def compress_pdf_bytes(input_bytes: bytes, dpi: int = 150, method: str = "jpg") 
         return input_bytes
     reencoded = reencode_pdf_structure(rendered)
     # Guard against silent page loss: _render_pdf_as_images omits any page that fails to
-    # render, so a smaller result could have *fewer* pages than the source. Never return a
-    # truncated document — fall back to the original if the page count dropped.
+    # render, so a smaller result could have *fewer* pages than the source (or pdfium may see more pages than
+    # pikepdf counts). Never return a document whose page count differs, in either direction (same rule as
+    # ``compress_all_methods``) — fall back to the original.
     try:
         n_in = _strict_page_count(input_bytes)
         n_out = _strict_page_count(reencoded)
-        if n_in == 0 or n_out < n_in:
+        if n_in == 0 or n_out != n_in:
             return input_bytes
     except Exception:
         return input_bytes
