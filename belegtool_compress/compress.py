@@ -41,7 +41,7 @@ class CompressionConfig:
     png_compress_level: int = 6
     colorspace: str = "gray"
     max_width_pt: float = 595.0   # A4 width in points
-    # "jpg"/"png" render grayscale; "jpg_color" keeps colour; "pikepdf" is
+    # "jpg"/"png" follow ``colorspace`` (grayscale by default); "jpg_color" keeps colour; "pikepdf" is
     # structural-only (no re-render, colour preserved).
     methods: Tuple[str, ...] = ("jpg", "jpg_color", "png", "pikepdf")
 
@@ -60,7 +60,8 @@ def compress_pdf_bytes(input_bytes: bytes, dpi: int = 150, method: str = "jpg") 
     the compressed result and the original input so that callers always get
     at most the same size back.
 
-    Valid method values: "jpg" (lossy JPEG, grayscale), "png" (PNG, grayscale).
+    Valid method values: "jpg" (lossy JPEG), "png" (PNG), "jpg_color" (colour JPEG).
+    "jpg"/"png" render in grayscale unless a config sets another colorspace.
     """
     if method not in _IMAGE_METHODS:
         raise ValueError(f"Unbekannte Komprimierungsmethode: {method}")
@@ -79,6 +80,7 @@ def compress_pdf_bytes(input_bytes: bytes, dpi: int = 150, method: str = "jpg") 
         if n_in == 0 or n_out < n_in:
             return input_bytes
     except Exception:
+        logger.warning("re-encoded candidate unusable, returning input", exc_info=True)
         return input_bytes
     # Otherwise return whichever is smaller: the re-encoded result or the original.
     return reencoded if len(reencoded) < len(input_bytes) else input_bytes
@@ -249,7 +251,7 @@ def _render_pdf_as_images(
 ) -> bytes:
     """Renders every page to an image.  Broken pages are skipped.
 
-    Greyscale for "jpg"/"png"; colour (RGB) for "jpg_color".
+    Greyscale for "jpg"/"png" (by default); colour (RGB) for "jpg_color".
 
     Pages wider than config.max_width_pt are scaled down to that width.
     The colorspace, JPEG quality, and PNG compression level are taken from
