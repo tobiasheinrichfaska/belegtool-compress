@@ -272,8 +272,9 @@ def _render_pdf_as_images(
     else:
         pool = _get_compress_pool()
         chunks = _contiguous_chunks(n_pages, workers)
-        # Internal stop flag: set on the first failing chunk so already-running siblings stop too,
-        # combined with the caller's cancel predicate (if any).
+        # Internal stop flag, combined with the caller's cancel predicate (if any). It is set from a
+        # done-callback as soon as any chunk fails, so already-running siblings stop promptly instead
+        # of waiting for the consumer loop below to reach the failed future in submission order.
         stop = threading.Event()
         if cancel is None:
             chunk_cancel = stop.is_set
@@ -283,6 +284,18 @@ def _render_pdf_as_images(
         rendered = []
         futures = [pool.submit(_render_chunk, input_bytes, ch, dpi, method, config, pil_mode, chunk_cancel)
                    for ch in chunks]
+
+        def _stop_on_failure(fut):
+            # Cancelled futures (siblings cancelled below) are not failures; CompressionCancelled
+            # is a cooperative cancel, not a failure, so it does not trip the stop flag either.
+            if fut.cancelled():
+                return
+            exc = fut.exception()
+            if exc is not None and not isinstance(exc, CompressionCancelled):
+                stop.set()
+
+        for fut in futures:
+            fut.add_done_callback(_stop_on_failure)
         try:
             for fut in futures:
                 rendered.extend(fut.result())  # CompressionCancelled propagates here

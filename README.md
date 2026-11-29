@@ -34,12 +34,21 @@ pip install -e .[dev] && pytest    # development (dev pulls PyMuPDF, see below)
 
 Dependencies: pypdfium2, Pillow, pikepdf, pypdf.
 
+## Limits
+
+- Pixels per rendered page are capped at 64 MP (`MAX_RENDER_PIXELS`, enforced by `pixels.py`). This is the only
+  size guard: there is **no page-count cap and no total-work cap**.
+- The structural pass (`recompress_flate`) costs time linearly in the inflated size of the streams, so a small
+  file can still expand into a large amount of work.
+- Callers that process untrusted PDFs must enforce their own page and time budgets (for example, reject files above
+  a page limit, run each job with a timeout or in a subprocess, and cancel via the `cancel` callback).
+
 ## Licensing note - rasterizer
 
 Rasterizing uses **pypdfium2** (BSD-3-Clause / Apache-2.0; the wheel bundles the pdfium binary under BSD-3-Clause and
 permissive third-party licences, listed in the wheel's `dist-info/licenses/`). PyMuPDF/MuPDF (AGPL-3.0 / Artifex
 commercial) is **not a dependency** of the library; it is only the optional parity oracle of the tests
-(installed via the `dev` or `oracle` extras). Without it, the tests that need `fitz` are skipped (the rest still run); install the `dev` extra for the full suite
+(installed via the `dev` or `oracle` extras). Without it, only the tests that need `fitz` are skipped individually (the rest still run); install the `dev` extra for the full suite
 (`pip install -e .[dev]`). Measured parity with PyMuPDF: `docs/pdfium-spike.md` in the main repository.
 
 ## License

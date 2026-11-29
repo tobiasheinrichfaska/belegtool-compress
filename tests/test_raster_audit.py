@@ -164,11 +164,118 @@ def test_background_open_inside_own_foreground_session_does_not_deadlock():
 
     t = threading.Thread(target=work, daemon=True)
     t.start()
-    t.join(5)
-    assert not t.is_alive(), "nested background session blocked on its own foreground session"
-    assert result["bg"][0] > 0 and result["fg"][0] > 0
-    assert raster.PDFIUM_LOCK._busy is False
-    assert raster.PDFIUM_LOCK._fg_waiting == 0
+    try:
+        t.join(5)
+        assert not t.is_alive(), "nested background session blocked on its own foreground session"
+        assert result["bg"][0] > 0 and result["fg"][0] > 0
+        assert raster.PDFIUM_LOCK._busy is False
+        assert raster.PDFIUM_LOCK._fg_waiting == 0
+    finally:
+        # on regression the stuck thread holds the leaked _fg_waiting: reset it and wake waiters so later tests run
+        with raster.PDFIUM_LOCK._cv:
+            raster.PDFIUM_LOCK._fg_waiting = 0
+            raster.PDFIUM_LOCK._cv.notify_all()
+        t.join(5)
+
+
+class _SignallingCV:
+    """Condition wrapper that reports each ``wait()`` call, so a test can tell when a thread is blocked."""
+
+    def __init__(self, inner, on_wait):
+        self._inner = inner
+        self._on_wait = on_wait
+
+    def __enter__(self):
+        return self._inner.__enter__()
+
+    def __exit__(self, *exc):
+        return self._inner.__exit__(*exc)
+
+    def wait(self, timeout=None):
+        self._on_wait()
+        return self._inner.wait(timeout)
+
+    def notify_all(self):
+        return self._inner.notify_all()
+
+
+def test_background_wait_honours_own_count_decremented_during_wait():
+    import threading
+
+    lock = raster.PriorityLock()
+    waits = []
+    first_wait = threading.Event()
+    second_wait = threading.Event()
+
+    def on_wait():
+        waits.append(1)
+        (first_wait if len(waits) == 1 else second_wait).set()
+
+    lock._cv = _SignallingCV(lock._cv, on_wait)
+    main_cell = lock.foreground_enter()  # main thread's foreground session: _fg_waiting = 1
+    registered = threading.Event()
+    done = threading.Event()
+    worker_cell = {}
+
+    def worker():
+        worker_cell["c"] = lock.foreground_enter()  # worker's own foreground session: _fg_waiting = 2
+        registered.set()
+        lock.acquire(background=True)  # own count 1, other session 1 -> must wait
+        done.set()
+        lock.release()
+
+    t = threading.Thread(target=worker, daemon=True)
+    t.start()
+    try:
+        assert registered.wait(5)
+        assert first_wait.wait(5)
+        assert not done.is_set()
+        # the worker's own session ends during the wait (e.g. closed by GC elsewhere): own count drops to 0
+        lock.foreground_leave(worker_cell["c"])
+        # the other thread's session still blocks it: the fresh own count must be re-read and it must wait again
+        assert second_wait.wait(5), "background acquirer did not re-check after its own count decreased"
+        assert not done.is_set()
+    finally:
+        lock.foreground_leave(main_cell)  # nothing foreground left: the worker may proceed
+        t.join(5)
+    assert done.is_set()
+    assert not t.is_alive()
+    assert lock._busy is False
+    assert lock._fg_waiting == 0
+
+
+def test_user_units_parses_once_across_threads(monkeypatch):
+    import threading
+    import time
+
+    import pikepdf
+
+    raw = bytes(bytearray(make_pdf() + b"\n% UserUnit\n"))  # fresh object, marked so the parse path runs
+    calls = []
+    real_open = pikepdf.open
+
+    def counting_open(*args, **kwargs):
+        calls.append(1)
+        time.sleep(0.05)  # widen the race window so unguarded workers would all reach the parse
+        return real_open(*args, **kwargs)
+
+    monkeypatch.setattr(pikepdf, "open", counting_open)
+    monkeypatch.setattr(raster, "_UU_CACHE", [])
+    barrier = threading.Barrier(4)
+    results = []
+
+    def worker():
+        barrier.wait(5)
+        results.append(raster._user_units(raw))
+
+    threads = [threading.Thread(target=worker, daemon=True) for _ in range(4)]
+    for th in threads:
+        th.start()
+    for th in threads:
+        th.join(10)
+    assert not any(th.is_alive() for th in threads)
+    assert len(calls) == 1
+    assert len(results) == 4 and all(r == results[0] for r in results)
 
 
 def test_background_open_still_yields_to_foreground_of_other_thread():

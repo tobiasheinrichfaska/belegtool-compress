@@ -73,9 +73,9 @@ class PriorityLock:
                 self._fg_waiting += 1
             # A background acquirer yields to foreground sessions of OTHER threads only: its own open
             # foreground session (e.g. compress_pdf_bytes inside ``with open_pdf``) cannot finish while it waits.
-            own = self._held_cell()[0] if background else 0
+            # The thread's own count is re-read on every check, so a decrement during the wait is honoured.
             try:
-                while self._busy or (background and self._fg_waiting - own > 0):
+                while self._busy or (background and self._fg_waiting - self._held_cell()[0] > 0):
                     self._cv.wait()
             finally:
                 if not background:
@@ -145,29 +145,29 @@ def _drain_deferred() -> None:
 
 # --------------------------------------------------------------------------- /UserUnit (per document, once)
 
-_UU_LOCK = threading.Lock()
+_UU_LOCK = threading.Lock()  # guards the check+parse+insert of _UU_CACHE (not PDFIUM_LOCK: no pdfium work here)
 _UU_CACHE: list = []  # [(raw, units)] newest last; holds a strong ref so ``is`` identity can't be recycled
 _UU_MAX = 4
 
 
 def _user_units(raw: bytes) -> Tuple[float, ...]:
     """Per-page /UserUnit (1.0 when absent). Costs a pikepdf parse only for documents that contain the
-    literal ``UserUnit`` or object streams (where a page dict may hide); looked up once per bytes object."""
+    literal ``UserUnit`` or object streams (where a page dict may hide); looked up once per bytes object.
+    The check and the parse run under one lock, so parallel workers sharing a bytes object parse it once."""
     with _UU_LOCK:
         for cached_raw, units in _UU_CACHE:
             if cached_raw is raw:
                 return units
-    units: Tuple[float, ...] = ()
-    if b"UserUnit" in raw or b"ObjStm" in raw:
-        try:
-            import pikepdf
-            with pikepdf.open(io.BytesIO(raw), suppress_warnings=True) as pdf:
-                units = tuple(_unit_of(p.obj) for p in pdf.pages)
-        except Exception:
+        units: Tuple[float, ...] = ()
+        if b"UserUnit" in raw or b"ObjStm" in raw:
+            try:
+                import pikepdf
+                with pikepdf.open(io.BytesIO(raw), suppress_warnings=True) as pdf:
+                    units = tuple(_unit_of(p.obj) for p in pdf.pages)
+            except Exception:
+                units = ()
+        if all(u == 1.0 for u in units):
             units = ()
-    if all(u == 1.0 for u in units):
-        units = ()
-    with _UU_LOCK:
         _UU_CACHE.append((raw, units))
         del _UU_CACHE[:-_UU_MAX]
     return units

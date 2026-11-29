@@ -48,28 +48,37 @@ def test_parallel_failure_cancels_pending_siblings(monkeypatch):
 
 
 def test_failing_chunk_stops_running_siblings_without_cancel(monkeypatch):
-    """With cancel=None, a failure in one chunk must make already-running siblings stop early."""
+    """With cancel=None, a failure in one chunk must make already-running siblings stop early.
+
+    Deterministic: every sibling records whether it was stopped by the cancel predicate
+    (not by running out its own deadline), instead of counting loop iterations.
+    """
     import threading
     import time
     from concurrent.futures import ThreadPoolExecutor
 
     data = create_valid_pdf(pages=4)
     pool = ThreadPoolExecutor(max_workers=4)
-    barrier = threading.Barrier(4)
-    iterations = {}
+    started = {i: threading.Event() for i in range(4)}
+    stopped_by_cancel = {}
+    deadline_s = 10.0  # safety net only; a correct implementation never gets near it
 
     def chunk(input_bytes, indices, dpi, method, config, pil_mode, cancel=None):
-        barrier.wait(timeout=5)  # all four chunks are running before any fails
-        if indices[0] == 0:
+        idx = indices[0]
+        started[idx].set()
+        if idx == 0:
+            # fail only once every other chunk is running, so the siblings are truly in flight
+            for other in (1, 2, 3):
+                if not started[other].wait(timeout=deadline_s):
+                    pytest.fail(f"chunk {other} never started")
             raise RuntimeError("boom")
-        n = 0
-        for _ in range(500):
+        end = time.monotonic() + deadline_s
+        while time.monotonic() < end:
             if cancel is not None and cancel():
-                iterations[indices[0]] = n
+                stopped_by_cancel[idx] = True
                 raise cpb.CompressionCancelled()
-            n += 1
-            time.sleep(0.01)
-        iterations[indices[0]] = n
+            time.sleep(0.001)  # pacing only; ordering is established by the events above
+        stopped_by_cancel[idx] = False
         return []
 
     monkeypatch.setattr(cpb, "_render_chunk", chunk)
@@ -81,8 +90,58 @@ def test_failing_chunk_stops_running_siblings_without_cancel(monkeypatch):
             cpb._render_pdf_as_images(data, dpi=72, method="jpg")
     finally:
         pool.shutdown(wait=True)
-    assert set(iterations) == {1, 2, 3}, "every sibling must have observed the stop"
-    assert all(n < 100 for n in iterations.values()), f"siblings kept running: {iterations}"
+    assert stopped_by_cancel.keys() == {1, 2, 3}, f"every sibling must have run: {stopped_by_cancel}"
+    assert all(stopped_by_cancel.values()), f"siblings were not stopped by cancel: {stopped_by_cancel}"
+
+
+def test_failing_chunk_stops_later_chunks_before_slow_chunk_finishes(monkeypatch):
+    """Chunk 0 is slow and only finishes once the later chunks have observed the stop.
+
+    The stop must come from the failure itself (done-callback), not from the consumer loop
+    reaching chunk 0 in submission order, which would deadlock here until the safety timeout.
+    """
+    import threading
+    import time
+    from concurrent.futures import ThreadPoolExecutor
+
+    data = create_valid_pdf(pages=4)
+    pool = ThreadPoolExecutor(max_workers=4)
+    running = {i: threading.Event() for i in range(4)}
+    siblings_stopped = {i: threading.Event() for i in (2, 3)}
+    slow_chunk_released_by_test = []
+    deadline_s = 10.0  # safety net only; a correct implementation never gets near it
+
+    def chunk(input_bytes, indices, dpi, method, config, pil_mode, cancel=None):
+        idx = indices[0]
+        running[idx].set()
+        if idx == 0:
+            # slow chunk: stays running until the later chunks have seen the stop
+            released = all(siblings_stopped[i].wait(timeout=deadline_s) for i in (2, 3))
+            slow_chunk_released_by_test.append(released)
+            return []
+        if idx == 1:
+            for other in (0, 2, 3):
+                assert running[other].wait(timeout=deadline_s), f"chunk {other} never started"
+            raise RuntimeError("boom")
+        end = time.monotonic() + deadline_s
+        while not cancel():
+            if time.monotonic() > end:
+                raise AssertionError(f"chunk {idx} was never told to stop")
+            time.sleep(0.001)  # pacing only; ordering is established by the events above
+        siblings_stopped[idx].set()
+        raise cpb.CompressionCancelled()
+
+    monkeypatch.setattr(cpb, "_render_chunk", chunk)
+    monkeypatch.setattr(cpb, "_get_compress_pool", lambda: pool)
+    monkeypatch.setattr(cpb, "_PARALLEL_MIN_PAGES", 1)
+    monkeypatch.setattr(cpu, "worker_count", lambda: 4)
+    try:
+        with pytest.raises(RuntimeError, match="boom"):
+            cpb._render_pdf_as_images(data, dpi=72, method="jpg")
+    finally:
+        pool.shutdown(wait=True)
+    assert slow_chunk_released_by_test == [True], (
+        "later chunks did not stop before the slow chunk finished (stop was not set from the failure)")
 
 
 def test_compress_pdf_bytes_returns_unreadable_input_unchanged():

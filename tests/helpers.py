@@ -7,12 +7,20 @@ import io
 import pytest
 from PIL import Image
 
-fitz = pytest.importorskip("fitz")
+# PyMuPDF is optional (dev extra only). Guarded so that importing this helper never skips
+# a whole test module; only callers of create_valid_pdf() are skipped without it.
+try:
+    import fitz
+except ImportError:
+    fitz = None
 
 
 def create_valid_pdf(pages=1) -> bytes:
     """`pages` pages, each a large high-quality JPEG gradient, so lossy re-rendering at a
-    lower DPI/quality produces a clearly smaller result."""
+    lower DPI/quality produces a clearly smaller result. Needs PyMuPDF: skips the calling
+    test (not the module) when it is not installed."""
+    if fitz is None:
+        pytest.skip("PyMuPDF (fitz) not installed: create_valid_pdf needs it")
     doc = fitz.open()
     img = Image.new("RGB", (1240, 1754))
     px = img.load()

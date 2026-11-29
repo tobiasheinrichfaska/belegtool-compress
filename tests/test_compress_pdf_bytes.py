@@ -9,9 +9,15 @@ from pypdf import PdfReader
 from belegtool_compress.compress import compress_pdf_bytes
 from helpers import create_valid_pdf
 
-fitz = pytest.importorskip("fitz")
+try:
+    import fitz
+except ImportError:  # PyMuPDF is optional; only the tests that need it are skipped
+    fitz = None
+
+needs_fitz = pytest.mark.skipif(fitz is None, reason="PyMuPDF (fitz) not installed")
 
 
+@needs_fitz
 def test_compress_pdf_bytes_returns_valid_smaller_pdf():
     """compress_pdf_bytes must return a valid PDF no larger than the input."""
     original = create_valid_pdf(pages=2)  # real, compressible sample content
@@ -39,6 +45,7 @@ def test_compress_pdf_bytes_keeps_original_when_no_gain():
     assert result == original
 
 
+@needs_fitz
 def test_compress_pdf_bytes_returns_original_when_page_count_drops(monkeypatch):
     """If rendering yields fewer pages than the source, the original bytes are returned
     instead of a truncated document."""
@@ -53,6 +60,7 @@ def test_compress_pdf_bytes_returns_original_when_page_count_drops(monkeypatch):
     assert result == original
 
 
+@needs_fitz
 def test_compress_render_giant_page_is_bounded(monkeypatch):
     """The compress raster path enforces the same per-page pixel budget as the
     preview renders: the width clamp alone leaves a TALL MediaBox unbounded
@@ -73,6 +81,7 @@ def test_compress_render_giant_page_is_bounded(monkeypatch):
     assert (w, h) == (595, 14400)  # placement dims in the output PDF unchanged
 
 
+@needs_fitz
 def test_compress_all_methods_drops_candidates_that_lose_pages(monkeypatch):
     """H1 (audit 2026-11-03): a page that fails to rasterize is skipped with only a
     log line, so the 'compressed' variant silently loses that page — and on reload
