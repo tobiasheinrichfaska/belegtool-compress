@@ -287,6 +287,8 @@ class _PdfiumSession:
                 except Exception:
                     pass
                 self._count = len(self._pdf)
+                if self._units and len(self._units) != self._count:
+                    self._units = ()  # pikepdf and pdfium disagree on the page list (hostile page tree): never put a unit on the wrong page
             except Exception as e:
                 self._close_locked()
                 raise RasterError(f"PDF konnte nicht geöffnet werden: {e}") from e
