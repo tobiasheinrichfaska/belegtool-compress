@@ -244,12 +244,39 @@ def test_open_foreground_session_keeps_background_work_out_between_its_calls():
 
 
 def test_background_session_does_not_block_other_background_work():
-    bg = raster.open_pdf(make_pdf(), background=True)
-    try:
-        raster.PDFIUM_LOCK.acquire(background=True)  # would deadlock if a bg session held priority
+    """A background session must not register foreground priority (it would wait for itself in open, or starve
+    every other background worker). The session and the second worker run on helper daemon threads and every wait
+    is bounded, so a regression FAILS an assertion within seconds instead of hanging the run."""
+    state = {}
+    opened, done, release = threading.Event(), threading.Event(), threading.Event()
+
+    def session():
+        s = raster.open_pdf(make_pdf(), background=True)
+        try:
+            state["fg_waiting"] = raster.PDFIUM_LOCK._fg_waiting
+            opened.set()
+            release.wait(10)
+        finally:
+            s.close()
+
+    def other():
+        raster.PDFIUM_LOCK.acquire(background=True)
         raster.PDFIUM_LOCK.release()
+        done.set()
+
+    t_session = threading.Thread(target=session, daemon=True)
+    t_other = threading.Thread(target=other, daemon=True)
+    t_session.start()
+    try:
+        assert opened.wait(5), "opening a background session blocked"
+        t_other.start()
+        assert done.wait(5), "a background session blocked other background work"
+        assert state["fg_waiting"] == 0
     finally:
-        bg.close()
+        release.set()
+        t_session.join(5)
+        if t_other.is_alive():
+            t_other.join(5)
 
 
 def test_failed_foreground_open_releases_its_priority():
