@@ -4,8 +4,10 @@
 
 import io
 
-import fitz
+import pytest
 from PIL import Image
+
+fitz = pytest.importorskip("fitz")
 
 
 def create_valid_pdf(pages=1) -> bytes:

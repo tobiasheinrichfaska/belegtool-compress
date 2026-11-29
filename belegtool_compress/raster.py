@@ -57,13 +57,25 @@ class PriorityLock:
         self._cv = threading.Condition(threading.Lock())
         self._busy = False
         self._fg_waiting = 0
+        # Per thread: a one-element list counting the foreground sessions that thread currently holds.
+        self._tls = threading.local()
+
+    def _held_cell(self) -> list:
+        try:
+            return self._tls.held
+        except AttributeError:
+            self._tls.held = [0]
+            return self._tls.held
 
     def acquire(self, background: bool = False) -> None:
         with self._cv:
             if not background:
                 self._fg_waiting += 1
+            # A background acquirer yields to foreground sessions of OTHER threads only: its own open
+            # foreground session (e.g. compress_pdf_bytes inside ``with open_pdf``) cannot finish while it waits.
+            own = self._held_cell()[0] if background else 0
             try:
-                while self._busy or (background and self._fg_waiting):
+                while self._busy or (background and self._fg_waiting - own > 0):
                     self._cv.wait()
             finally:
                 if not background:
@@ -87,15 +99,22 @@ class PriorityLock:
         finally:
             self._cv.release()
 
-    def foreground_enter(self) -> None:
+    def foreground_enter(self):
         """Register a foreground *session*: background work waits until every such session has left, so an
-        interactive page (open + size + render = several acquisitions) is not interleaved with background renders."""
+        interactive page (open + size + render = several acquisitions) is not interleaved with background renders.
+        Returns the counter cell of the calling thread; pass it to ``foreground_leave``, which may run elsewhere
+        (garbage collection on another thread)."""
         with self._cv:
             self._fg_waiting += 1
+            cell = self._held_cell()
+            cell[0] += 1
+            return cell
 
-    def foreground_leave(self) -> None:
+    def foreground_leave(self, cell: list = None) -> None:
         with self._cv:
             self._fg_waiting -= 1
+            if cell is not None:
+                cell[0] -= 1
             self._cv.notify_all()
 
 
@@ -179,8 +198,9 @@ class _PdfiumSession:
         self._units = _user_units(raw) if raw else ()
         self._pdf = None
         self._fg = not self._bg
+        self._fg_cell = None
         if self._fg:  # held until close(): keeps background work out between this session's own calls
-            PDFIUM_LOCK.foreground_enter()
+            self._fg_cell = PDFIUM_LOCK.foreground_enter()
         try:
             self._open(raw)
         except BaseException:
@@ -218,7 +238,7 @@ class _PdfiumSession:
     def _leave_foreground(self) -> None:
         if self._fg:
             self._fg = False
-            PDFIUM_LOCK.foreground_leave()
+            PDFIUM_LOCK.foreground_leave(self._fg_cell)
 
     def _close_locked(self) -> None:
         pdf, self._pdf = self._pdf, None
@@ -253,6 +273,7 @@ class _PdfiumSession:
     def render(self, index: int, dpi: float, gray: bool = False) -> Image.Image:
         self._check(index)
         scale = dpi * self._unit(index) / 72.0
+        out = None
         PDFIUM_LOCK.acquire(self._bg)
         try:
             _drain_deferred()
@@ -265,8 +286,11 @@ class _PdfiumSession:
                 bitmap = page.render(scale=scale, rotation=0, grayscale=False,
                                      fill_color=(255, 255, 255, 255),
                                      may_draw_forms=True, draw_annots=True)
-                img = bitmap.to_pil()
-                img.load()
+                try:
+                    # to_pil() shares the native bitmap buffer: convert (which copies) before closing it
+                    out = bitmap.to_pil().convert("L" if gray else "RGB")
+                finally:
+                    bitmap.close()
             finally:
                 page.close()
         except RasterError:
@@ -275,7 +299,7 @@ class _PdfiumSession:
             raise RasterError(f"Seite {index} nicht renderbar: {e}") from e
         finally:
             PDFIUM_LOCK.release()
-        return img.convert("L" if gray else "RGB")
+        return out
 
     def close(self) -> None:
         try:

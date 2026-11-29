@@ -6,13 +6,14 @@ pikepdf. fitz is used HERE only as the independent oracle (rendering the result)
 
 import io
 
-import fitz
 import pikepdf
 import pytest
 from pypdf import PdfReader
 from PIL import Image, ImageChops, ImageDraw
 
 from belegtool_compress import compress as cmp
+
+fitz = pytest.importorskip("fitz")
 
 
 def _image(mode, w=400, h=300):

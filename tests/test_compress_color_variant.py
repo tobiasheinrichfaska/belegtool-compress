@@ -4,7 +4,7 @@
 
 import io
 
-import fitz
+import pytest
 from PIL import Image
 
 from belegtool_compress.compress import (
@@ -12,6 +12,8 @@ from belegtool_compress.compress import (
     _render_pdf_as_images,
     compress_all_methods,
 )
+
+fitz = pytest.importorskip("fitz")
 
 
 def _colorful_pdf(pages=1) -> bytes:
@@ -59,8 +61,8 @@ def test_plain_jpg_still_grayscale():
     src = _colorful_pdf(pages=1)
     results = compress_all_methods(src, dpi=100)
 
-    if "jpg" in results:  # only assert if that method beat the original
-        assert _is_grayscale(results["jpg"]), "jpg must stay grayscale"
+    assert "jpg" in results, f"jpg variant missing; got {list(results)}"
+    assert _is_grayscale(results["jpg"]), "jpg must stay grayscale"
 
 
 def test_jpg_color_ignores_config_grayscale():

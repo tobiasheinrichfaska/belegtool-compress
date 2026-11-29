@@ -8,10 +8,11 @@ multi-worker code path."""
 import hashlib
 import threading
 
-import fitz
 import pytest
 
 from belegtool_compress import compress as C
+
+fitz = pytest.importorskip("fitz")
 
 
 def _make_pdf(n_pages: int) -> bytes:

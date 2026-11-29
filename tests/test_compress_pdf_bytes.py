@@ -1,10 +1,15 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # SPDX-FileCopyrightText: Copyright (C) 2026 Tobias Heinrich
-from pypdf import PdfReader
 import io
+
+import pikepdf
+import pytest
+from pypdf import PdfReader
 
 from belegtool_compress.compress import compress_pdf_bytes
 from helpers import create_valid_pdf
+
+fitz = pytest.importorskip("fitz")
 
 
 def test_compress_pdf_bytes_returns_valid_smaller_pdf():
@@ -21,11 +26,31 @@ def test_compress_pdf_bytes_returns_valid_smaller_pdf():
 
 
 def test_compress_pdf_bytes_keeps_original_when_no_gain():
-    """A tiny PDF that cannot shrink is returned unchanged (never larger)."""
-    tiny = create_valid_pdf(pages=1)
-    result = compress_pdf_bytes(tiny, dpi=72)
-    assert isinstance(result, bytes)
-    assert len(result) <= len(tiny)
+    """A blank one-page PDF cannot shrink (re-rendering costs more than it saves), so the
+    input bytes come back unchanged."""
+    blank = pikepdf.new()
+    blank.add_blank_page(page_size=(612, 792))
+    buf = io.BytesIO()
+    blank.save(buf)
+    original = buf.getvalue()
+
+    result = compress_pdf_bytes(original, dpi=72)
+
+    assert result == original
+
+
+def test_compress_pdf_bytes_returns_original_when_page_count_drops(monkeypatch):
+    """If rendering yields fewer pages than the source, the original bytes are returned
+    instead of a truncated document."""
+    from belegtool_compress import compress as cpb
+
+    original = create_valid_pdf(pages=3)
+    truncated = create_valid_pdf(pages=1)
+    monkeypatch.setattr(cpb, "_render_pdf_as_images", lambda *a, **kw: truncated)
+
+    result = compress_pdf_bytes(original, dpi=72)
+
+    assert result == original
 
 
 def test_compress_render_giant_page_is_bounded(monkeypatch):
@@ -33,7 +58,6 @@ def test_compress_render_giant_page_is_bounded(monkeypatch):
     preview renders: the width clamp alone leaves a TALL MediaBox unbounded
     (legal width × hostile height), reached automatically via the proactive
     compress sweep on open (audit 2026-06-12)."""
-    import fitz
     from PIL import Image
     from belegtool_compress import compress as cpb
     from belegtool_compress import pixels, raster

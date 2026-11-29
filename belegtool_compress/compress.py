@@ -272,13 +272,22 @@ def _render_pdf_as_images(
     else:
         pool = _get_compress_pool()
         chunks = _contiguous_chunks(n_pages, workers)
+        # Internal stop flag: set on the first failing chunk so already-running siblings stop too,
+        # combined with the caller's cancel predicate (if any).
+        stop = threading.Event()
+        if cancel is None:
+            chunk_cancel = stop.is_set
+        else:
+            def chunk_cancel():
+                return stop.is_set() or cancel()
         rendered = []
-        futures = [pool.submit(_render_chunk, input_bytes, ch, dpi, method, config, pil_mode, cancel)
+        futures = [pool.submit(_render_chunk, input_bytes, ch, dpi, method, config, pil_mode, chunk_cancel)
                    for ch in chunks]
         try:
             for fut in futures:
                 rendered.extend(fut.result())  # CompressionCancelled propagates here
         except BaseException:
+            stop.set()  # running siblings see this between pages and return early
             for f in futures:
                 f.cancel()  # stop siblings that haven't started instead of letting them run on
             raise

@@ -8,12 +8,13 @@ deliberate improvement."""
 
 import io
 
-import fitz
 import pikepdf
 import pytest
 from PIL import Image, ImageDraw
 
 from belegtool_compress import compress as cmp
+
+fitz = pytest.importorskip("fitz")
 
 
 def _base():

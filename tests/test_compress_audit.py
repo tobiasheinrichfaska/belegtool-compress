@@ -47,6 +47,44 @@ def test_parallel_failure_cancels_pending_siblings(monkeypatch):
     assert all(f.cancelled() for f in pool.futures[1:]), "queued chunks must be cancelled"
 
 
+def test_failing_chunk_stops_running_siblings_without_cancel(monkeypatch):
+    """With cancel=None, a failure in one chunk must make already-running siblings stop early."""
+    import threading
+    import time
+    from concurrent.futures import ThreadPoolExecutor
+
+    data = create_valid_pdf(pages=4)
+    pool = ThreadPoolExecutor(max_workers=4)
+    barrier = threading.Barrier(4)
+    iterations = {}
+
+    def chunk(input_bytes, indices, dpi, method, config, pil_mode, cancel=None):
+        barrier.wait(timeout=5)  # all four chunks are running before any fails
+        if indices[0] == 0:
+            raise RuntimeError("boom")
+        n = 0
+        for _ in range(500):
+            if cancel is not None and cancel():
+                iterations[indices[0]] = n
+                raise cpb.CompressionCancelled()
+            n += 1
+            time.sleep(0.01)
+        iterations[indices[0]] = n
+        return []
+
+    monkeypatch.setattr(cpb, "_render_chunk", chunk)
+    monkeypatch.setattr(cpb, "_get_compress_pool", lambda: pool)
+    monkeypatch.setattr(cpb, "_PARALLEL_MIN_PAGES", 1)
+    monkeypatch.setattr(cpu, "worker_count", lambda: 4)
+    try:
+        with pytest.raises(RuntimeError, match="boom"):
+            cpb._render_pdf_as_images(data, dpi=72, method="jpg")
+    finally:
+        pool.shutdown(wait=True)
+    assert set(iterations) == {1, 2, 3}, "every sibling must have observed the stop"
+    assert all(n < 100 for n in iterations.values()), f"siblings kept running: {iterations}"
+
+
 def test_compress_pdf_bytes_returns_unreadable_input_unchanged():
     """Per its docstring, an unreadable source is returned byte-for-byte (RasterError swallowed)."""
     assert cpb.compress_pdf_bytes(b"junk") == b"junk"

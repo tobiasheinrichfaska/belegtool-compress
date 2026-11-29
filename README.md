@@ -39,7 +39,8 @@ Dependencies: pypdfium2, Pillow, pikepdf, pypdf.
 Rasterizing uses **pypdfium2** (BSD-3-Clause / Apache-2.0; the wheel bundles the pdfium binary under BSD-3-Clause and
 permissive third-party licences, listed in the wheel's `dist-info/licenses/`). PyMuPDF/MuPDF (AGPL-3.0 / Artifex
 commercial) is **not a dependency** of the library; it is only the optional parity oracle of the tests
-(`pip install .[oracle]`, tests skip without it). Measured parity with PyMuPDF: `docs/pdfium-spike.md` in the main repository.
+(installed via the `dev` or `oracle` extras). Without it, the tests that need `fitz` are skipped (the rest still run); install the `dev` extra for the full suite
+(`pip install -e .[dev]`). Measured parity with PyMuPDF: `docs/pdfium-spike.md` in the main repository.
 
 ## License
 

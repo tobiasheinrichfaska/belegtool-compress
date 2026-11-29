@@ -67,3 +67,127 @@ def test_del_while_lock_busy_defers_close_until_lock_free():
     assert log == [True]  # close() ran while the lock was held
     assert raster.PDFIUM_LOCK._busy is False
     assert raster.PDFIUM_LOCK._fg_waiting == 0
+
+
+# --------------------------------------------------------------------------- render path closes the bitmap
+
+class _BitmapRec:
+    def __init__(self, inner, log, fail_convert):
+        self._inner = inner
+        self._log = log
+        self._fail = fail_convert
+
+    def to_pil(self):
+        if self._fail:
+            raise RuntimeError("conversion failed")
+        return self._inner.to_pil()
+
+    def close(self):
+        self._log.append(("bitmap.close", raster.PDFIUM_LOCK._busy))
+        self._inner.close()
+
+
+class _PageRec:
+    def __init__(self, inner, log, fail_convert):
+        self._inner = inner
+        self._log = log
+        self._fail = fail_convert
+
+    def get_size(self):
+        return self._inner.get_size()
+
+    def render(self, **kw):
+        return _BitmapRec(self._inner.render(**kw), self._log, self._fail)
+
+    def close(self):
+        self._inner.close()
+
+
+class _DocRec:
+    def __init__(self, inner, log, fail_convert=False):
+        self._inner = inner
+        self._log = log
+        self._fail = fail_convert
+
+    def __getitem__(self, index):
+        return _PageRec(self._inner[index], self._log, self._fail)
+
+    def __len__(self):
+        return len(self._inner)
+
+    def close(self):
+        self._inner.close()
+
+
+def test_render_closes_bitmap_under_lock_after_conversion():
+    log = []
+    sess = raster._PdfiumSession(make_pdf(), background=False)
+    sess._pdf = _DocRec(sess._pdf, log)
+    try:
+        img = sess.render(0, 36)
+        assert img.mode == "RGB" and img.size[0] > 0
+        assert log == [("bitmap.close", True)]  # closed while PDFIUM_LOCK was held
+    finally:
+        sess.close()
+    assert raster.PDFIUM_LOCK._busy is False
+
+
+def test_render_closes_bitmap_when_conversion_fails():
+    import pytest
+
+    log = []
+    sess = raster._PdfiumSession(make_pdf(), background=False)
+    sess._pdf = _DocRec(sess._pdf, log, fail_convert=True)
+    try:
+        with pytest.raises(raster.RasterError):
+            sess.render(0, 36)
+        assert log == [("bitmap.close", True)]  # the finally still closes it, under the lock
+    finally:
+        sess.close()
+    assert raster.PDFIUM_LOCK._busy is False
+    assert raster.PDFIUM_LOCK._fg_waiting == 0
+
+
+# --------------------------------------------------------------------------- nested sessions
+
+def test_background_open_inside_own_foreground_session_does_not_deadlock():
+    import threading
+
+    raw = make_pdf()
+    result = {}
+
+    def work():  # one thread: an open foreground session, then a background session opened inside it
+        with raster.open_pdf(raw, background=False) as fg:
+            with raster.open_pdf(raw, background=True) as bg:
+                result["bg"] = bg.render(0, 36).size
+            result["fg"] = fg.page_size(0)
+
+    t = threading.Thread(target=work, daemon=True)
+    t.start()
+    t.join(5)
+    assert not t.is_alive(), "nested background session blocked on its own foreground session"
+    assert result["bg"][0] > 0 and result["fg"][0] > 0
+    assert raster.PDFIUM_LOCK._busy is False
+    assert raster.PDFIUM_LOCK._fg_waiting == 0
+
+
+def test_background_open_still_yields_to_foreground_of_other_thread():
+    import threading
+
+    raw = make_pdf()
+    fg = raster._PdfiumSession(raw, background=False)  # held by the main thread
+    done = threading.Event()
+
+    def bg():
+        raster._PdfiumSession(raw, background=True).close()
+        done.set()
+
+    t = threading.Thread(target=bg, daemon=True)
+    t.start()
+    try:
+        assert not done.wait(0.5)  # waits for the foreground session of another thread
+    finally:
+        fg.close()
+    assert done.wait(5)
+    t.join(5)
+    assert raster.PDFIUM_LOCK._fg_waiting == 0
