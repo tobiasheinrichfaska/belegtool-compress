@@ -29,6 +29,7 @@ Measured parity with PyMuPDF and the decisions behind the details below: ``docs/
 import io
 import logging
 import os
+import re
 import threading
 from typing import Callable, Dict, Optional, Tuple
 
@@ -95,17 +96,23 @@ PDFIUM_LOCK = PriorityLock()
 _UU_LOCK = threading.Lock()
 _UU_CACHE: list = []  # [(raw, units)] newest last; holds a strong ref so ``is`` identity can't be recycled
 _UU_MAX = 4
+# A name may spell any character as #XX (``/User#55nit`` is ``/UserUnit``, ``/Obj#53tm`` is ``/ObjStm``), so the
+# literal-bytes pre-filter below also lets through a name whose FIRST escape sits within its first 8 characters
+# (both names are 8 and 6 letters long, so the part before their first escape is plain letters). Linear scan:
+# ~12 ms per 20 MB of random/compressed data, <0.3 s for 20 MB of adversarial slash-dense text (once per bytes).
+_ESCAPED_NAME = re.compile(rb"/[A-Za-z]{0,7}#[0-9A-Fa-f]{2}")
 
 
 def _user_units(raw: bytes) -> Tuple[float, ...]:
     """Per-page /UserUnit (1.0 when absent). Costs a pikepdf parse only for documents that contain the
-    literal ``UserUnit`` or object streams (where a page dict may hide); looked up once per bytes object."""
+    literal ``UserUnit``, object streams (where a page dict may hide) or an escaped name that could spell either;
+    looked up once per bytes object."""
     with _UU_LOCK:
         for cached_raw, units in _UU_CACHE:
             if cached_raw is raw:
                 return units
     units: Tuple[float, ...] = ()
-    if b"UserUnit" in raw or b"ObjStm" in raw:
+    if b"UserUnit" in raw or b"ObjStm" in raw or _ESCAPED_NAME.search(raw):
         try:
             import pikepdf
             with pikepdf.open(io.BytesIO(raw), suppress_warnings=True) as pdf:
