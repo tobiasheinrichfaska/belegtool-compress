@@ -65,8 +65,8 @@ def test_escaped_object_stream_name_is_still_scanned():
     the compressed stream, invisible to a literal scan) must still be found."""
     data = make_pdf([{"userunit": 2.0}], objstm=True)
     assert b"UserUnit" not in data                       # compressed away: only the ObjStm marker gives it away
-    d = data.replace(b"/ObjStm", b"/Obj#53tm")
-    assert b"ObjStm" not in d
+    d = data.replace(b"/Type /ObjStm /Length", b"/Type/Obj#53tm/Length")   # same length: the xref stays valid
+    assert b"ObjStm" not in d and len(d) == len(data)
     with raster.open_pdf(d) as s:
         assert s.page_size(0) == pdfinfo.page_dims(d)[0] == (1190.0, 1684.0)
 
