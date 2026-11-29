@@ -26,6 +26,7 @@ Measured parity with PyMuPDF and the decisions behind the details below: ``docs/
   PyMuPDF test oracle) register themselves via ``register_backend`` and are never imported by production code.
 """
 
+import collections
 import io
 import logging
 import os
@@ -52,13 +53,40 @@ class RasterError(Exception):
 
 class PriorityLock:
     """Mutual exclusion with foreground priority: a background acquirer waits while any foreground
-    acquirer is queued; otherwise first come, first served (by the OS condition variable)."""
+    acquirer is queued; otherwise first come, first served (by the OS condition variable).
+
+    A *leaked* foreground session is finalized by the garbage collector, which can run at any bytecode boundary -
+    also on a thread that is inside this lock's critical section (a non-reentrant lock would deadlock on itself).
+    The finalizer therefore never blocks: :meth:`foreground_leave_nowait` queues the leave and applies it at once if
+    the lock is free; otherwise the holder applies it before it leaves its critical section."""
 
     def __init__(self):
         self._cv = threading.Condition(threading.Lock())
         self._busy = False
         self._fg_waiting = 0
         self._epoch = 0  # bumped by ``_reset_after_fork``; a foreground registration of an older epoch is void
+        self._pending: "collections.deque[int]" = collections.deque()  # epochs of finalized sessions, not yet applied
+
+    def _drain_locked(self) -> None:
+        """Apply the queued leaves (``_cv`` must be held)."""
+        drained = False
+        while True:
+            try:
+                epoch = self._pending.popleft()
+            except IndexError:
+                break
+            drained = True
+            if epoch == self._epoch:
+                self._fg_waiting -= 1
+        if drained:
+            self._cv.notify_all()
+
+    def _flush(self) -> None:
+        """Called AFTER leaving a critical section: a finalizer that found the lock busy queued its leave after the
+        holder's last drain; pick it up here (blocking is fine: no lock is held by this call)."""
+        if self._pending:
+            with self._cv:
+                self._drain_locked()
 
     def acquire(self, background: bool = False) -> None:
         with self._cv:
@@ -71,11 +99,15 @@ class PriorityLock:
                 if not background:
                     self._fg_waiting -= 1
             self._busy = True
+            self._drain_locked()
+        self._flush()
 
     def release(self) -> None:
         with self._cv:
             self._busy = False
+            self._drain_locked()
             self._cv.notify_all()
+        self._flush()
 
     def foreground_enter(self) -> int:
         """Register a foreground *session*: background work waits until every such session has left, so an
@@ -83,7 +115,10 @@ class PriorityLock:
         Returns the epoch to hand back to :meth:`foreground_leave`."""
         with self._cv:
             self._fg_waiting += 1
-            return self._epoch
+            epoch = self._epoch
+            self._drain_locked()
+        self._flush()
+        return epoch
 
     def foreground_leave(self, epoch: Optional[int] = None) -> None:
         """Unregister a foreground session. A registration made before a ``fork()`` (older ``epoch``) is void in the
@@ -91,7 +126,18 @@ class PriorityLock:
         with self._cv:
             if epoch is None or epoch == self._epoch:
                 self._fg_waiting -= 1
+            self._drain_locked()
             self._cv.notify_all()
+        self._flush()
+
+    def foreground_leave_nowait(self, epoch: int) -> None:
+        """Lock-free variant for finalizers (never blocks, safe to run inside this lock's own critical section)."""
+        self._pending.append(epoch)  # deque.append is atomic
+        if self._cv.acquire(blocking=False):
+            try:
+                self._drain_locked()
+            finally:
+                self._cv.release()
 
     def _reset_after_fork(self) -> None:
         """Child side of ``os.fork()`` ONLY: the thread that held the lock / the foreground sessions of the parent do
@@ -99,6 +145,7 @@ class PriorityLock:
         self._cv = threading.Condition(threading.Lock())
         self._busy = False
         self._fg_waiting = 0
+        self._pending = collections.deque()
         self._epoch += 1
 
 
@@ -217,10 +264,13 @@ class _PdfiumSession:
         if not 0 <= index < self._count:
             raise IndexError(f"Seite {index} außerhalb 0..{self._count - 1}")
 
-    def _leave_foreground(self) -> None:
+    def _leave_foreground(self, nowait: bool = False) -> None:
         if self._fg:
             self._fg = False
-            PDFIUM_LOCK.foreground_leave(self._fg_epoch)
+            if nowait:
+                PDFIUM_LOCK.foreground_leave_nowait(self._fg_epoch)
+            else:
+                PDFIUM_LOCK.foreground_leave(self._fg_epoch)
 
     def _close_locked(self) -> None:
         pdf, self._pdf = self._pdf, None
@@ -294,7 +344,7 @@ class _PdfiumSession:
 
     def __del__(self):  # a leaked foreground session must never starve background work for good
         try:
-            self._leave_foreground()
+            self._leave_foreground(nowait=True)  # the GC may run inside the lock's own critical section
         except Exception:
             pass
 
