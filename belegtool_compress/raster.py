@@ -125,6 +125,10 @@ PDFIUM_LOCK = PriorityLock()
 _DEFERRED_LOCK = threading.Lock()
 _DEFERRED_DOCS: list = []
 
+# (units, page count) pairs whose /UserUnit length mismatch has already been logged.
+_UNITS_WARN_LOCK = threading.Lock()
+_UNITS_WARNED: set = set()
+
 
 def _park_document(pdf) -> None:
     with _DEFERRED_LOCK:
@@ -199,6 +203,20 @@ class _PdfiumSession:
         except BaseException:
             self._leave_foreground()
             raise
+        self._warn_units_mismatch()
+
+    def _warn_units_mismatch(self) -> None:
+        """Per-page units that do not match the page count are unusable for those pages: they are treated as
+        1.0 (``_unit``), and the mismatch is logged once per (units, count) pair, not once per worker session."""
+        if not self._units or len(self._units) == self._count:
+            return
+        key = (self._units, self._count)
+        with _UNITS_WARN_LOCK:
+            if key in _UNITS_WARNED:
+                return
+            _UNITS_WARNED.add(key)
+        logger.warning("/UserUnit-Liste hat %d Einträge, das Dokument %d Seiten; fehlende Seiten nutzen 1.0",
+                       len(self._units), self._count)
 
     def _open(self, raw: bytes) -> None:
         pdfium = _pdfium()

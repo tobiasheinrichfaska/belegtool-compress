@@ -49,7 +49,10 @@ def is_remote_session(*, _force: Optional[bool] = None) -> bool:
     if IS_WINDOWS:
         try:
             import ctypes
-            return bool(ctypes.windll.user32.GetSystemMetrics(_SM_REMOTESESSION))
+            user32 = ctypes.windll.user32
+            user32.GetSystemMetrics.argtypes = [ctypes.c_int]
+            user32.GetSystemMetrics.restype = ctypes.c_int
+            return bool(user32.GetSystemMetrics(_SM_REMOTESESSION))
         except Exception:
             pass
     return os.environ.get("SESSIONNAME", "").upper().startswith("RDP-")
@@ -97,8 +100,15 @@ def set_current_thread_below_normal() -> None:
         return
     try:
         import ctypes
-        handle = ctypes.windll.kernel32.GetCurrentThread()  # pseudo-handle, no close
-        ctypes.windll.kernel32.SetThreadPriority(handle, _THREAD_PRIORITY_BELOW_NORMAL)
+        from ctypes import wintypes
+        k32 = ctypes.windll.kernel32
+        # Declare the signatures so the 64-bit handle is not truncated to a C int.
+        k32.GetCurrentThread.argtypes = []
+        k32.GetCurrentThread.restype = wintypes.HANDLE
+        k32.SetThreadPriority.argtypes = [wintypes.HANDLE, ctypes.c_int]
+        k32.SetThreadPriority.restype = wintypes.BOOL
+        handle = k32.GetCurrentThread()  # pseudo-handle (-2), no close
+        k32.SetThreadPriority(handle, _THREAD_PRIORITY_BELOW_NORMAL)
     except Exception:
         pass
 
@@ -118,6 +128,7 @@ class SystemCpuSampler:
     def __init__(self, reader: Optional[Callable[[], Optional[tuple]]] = None):
         self._reader = reader or self._read_system_times
         self._prev: Optional[tuple] = None
+        self._last_load = 0.0  # last valid reading; returned when a sample is unusable
         self._lock = threading.Lock()
 
     @staticmethod
@@ -127,8 +138,12 @@ class SystemCpuSampler:
         try:
             import ctypes
             from ctypes import wintypes
+            k32 = ctypes.windll.kernel32
+            ft_p = ctypes.POINTER(wintypes.FILETIME)
+            k32.GetSystemTimes.argtypes = [ft_p, ft_p, ft_p]
+            k32.GetSystemTimes.restype = wintypes.BOOL
             idle, kernel, user = wintypes.FILETIME(), wintypes.FILETIME(), wintypes.FILETIME()
-            ok = ctypes.windll.kernel32.GetSystemTimes(
+            ok = k32.GetSystemTimes(
                 ctypes.byref(idle), ctypes.byref(kernel), ctypes.byref(user))
             if not ok:
                 return None
@@ -144,15 +159,22 @@ class SystemCpuSampler:
                 return 0.0  # unknown → assume idle (don't throttle blindly)
             idle_t, kernel_t, user_t = sample
             prev = self._prev
-            self._prev = sample
-        if prev is None:
-            return 0.0
-        d_idle = idle_t - prev[0]
-        d_total = (kernel_t - prev[1]) + (user_t - prev[2])  # kernel already counts idle
-        if d_total <= 0:
-            return 0.0
-        busy = d_total - d_idle
-        return max(0.0, min(1.0, busy / d_total))
+            self._prev = sample  # always adopt the new counters as the baseline
+            if prev is None:
+                return self._last_load
+            d_idle = idle_t - prev[0]
+            d_kernel = kernel_t - prev[1]
+            d_user = user_t - prev[2]
+            if d_idle < 0 or d_kernel < 0 or d_user < 0:
+                # A counter went backwards (reset / wrap / bad read): this interval has no valid
+                # reading. Don't report it as fully busy; keep the previous value instead.
+                return self._last_load
+            d_total = d_kernel + d_user  # kernel already counts idle
+            if d_total <= 0:
+                return self._last_load
+            busy = d_total - d_idle
+            self._last_load = max(0.0, min(1.0, busy / d_total))
+            return self._last_load
 
 
 # process-wide default sampler (the render service uses this unless injected)
@@ -182,6 +204,8 @@ def default_budget_for_ram(total_bytes: int) -> int:
 
 def total_physical_ram() -> int:
     """Installed physical RAM in bytes (Windows ``GlobalMemoryStatusEx``); 0 on failure."""
+    if not IS_WINDOWS:
+        return 0
     try:
         import ctypes
         from ctypes import wintypes
@@ -199,9 +223,12 @@ def total_physical_ram() -> int:
                 ("ullAvailExtendedVirtual", ctypes.c_ulonglong),
             ]
 
+        k32 = ctypes.windll.kernel32
+        k32.GlobalMemoryStatusEx.argtypes = [ctypes.POINTER(MEMORYSTATUSEX)]
+        k32.GlobalMemoryStatusEx.restype = wintypes.BOOL
         stat = MEMORYSTATUSEX()
         stat.dwLength = ctypes.sizeof(MEMORYSTATUSEX)
-        if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(stat)):
+        if k32.GlobalMemoryStatusEx(ctypes.byref(stat)):
             return int(stat.ullTotalPhys)
     except Exception:
         pass

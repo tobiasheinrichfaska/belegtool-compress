@@ -48,12 +48,23 @@ class CompressionConfig:
     # Inputs with more pages are refused with PageLimitExceeded before any rendering; None = unlimited.
     max_pages: Optional[int] = 500
 
+    def __post_init__(self):
+        _validate_max_pages(self.max_pages)
+
 
 DEFAULT_MAX_PAGES = 500
 
 
 class PageLimitExceeded(ValueError):
     """The input has more pages than ``max_pages`` allows; raised before any rendering."""
+
+
+def _validate_max_pages(max_pages) -> None:
+    """``max_pages`` must be None (unlimited) or an int >= 1; bool is rejected although it is an int."""
+    if max_pages is None:
+        return
+    if isinstance(max_pages, bool) or not isinstance(max_pages, int) or max_pages < 1:
+        raise ValueError(f"max_pages muss None oder eine ganze Zahl >= 1 sein, nicht {max_pages!r}")
 
 
 def _check_page_limit(n_pages: int, max_pages: Optional[int]) -> None:
@@ -82,17 +93,25 @@ def compress_pdf_bytes(input_bytes: bytes, dpi: int = 150, method: str = "jpg",
     "jpg"/"png" render in grayscale unless a config sets another colorspace.
 
     Raises ``PageLimitExceeded`` (before rendering) when the input has more than ``max_pages`` pages
-    (default 500; ``None`` = unlimited).
+    (default 500; ``None`` = unlimited). Raises ``ValueError`` for a ``max_pages`` that is neither None
+    nor an int >= 1. An input whose page count cannot be determined is returned unchanged, unrendered.
     """
     if method not in _IMAGE_METHODS:
         raise ValueError(f"Unbekannte Komprimierungsmethode: {method}")
+    _validate_max_pages(max_pages)
+    # Source page count, as in compress_all_methods: if it cannot be determined the input is
+    # too broken to compress safely, so it is returned unchanged WITHOUT rendering.
+    try:
+        n_in = _strict_page_count(input_bytes)
+    except Exception as e:
+        logger.warning("Kompression übersprungen (Quelle nicht lesbar): %s", e)
+        return input_bytes
+    if n_in == 0:
+        return input_bytes  # nothing to compress (a page-less document is never "smaller")
     if max_pages is not None:
-        try:
-            n_src = _strict_page_count(input_bytes)
-        except Exception:
-            n_src = None  # unreadable: handled by the normal fallbacks below
-        if n_src is not None:
-            _check_page_limit(n_src, max_pages)
+        # pdfium may report a different page count than pikepdf; the limit must hold for the larger one.
+        n_pdfium = _pdfium_page_count(input_bytes)
+        _check_page_limit(n_in if n_pdfium is None else max(n_in, n_pdfium), max_pages)
     try:
         units = raster.user_units(input_bytes)  # parsed once, shared by every worker session
         rendered = _render_pdf_as_images(input_bytes, dpi=dpi, method=method, user_units=units)
@@ -100,16 +119,16 @@ def compress_pdf_bytes(input_bytes: bytes, dpi: int = 150, method: str = "jpg",
         logger.warning("Kompression übersprungen (Quelle nicht lesbar): %s", e)
         return input_bytes
     reencoded = reencode_pdf_structure(rendered)
-    # Guard against silent page loss: _render_pdf_as_images omits any page that fails to
-    # render, so a smaller result could have *fewer* pages than the source. Never return a
-    # truncated document — fall back to the original if the page count dropped.
+    # Guard against silent page loss (and page gain): _render_pdf_as_images omits any page that
+    # fails to render, so the result may have fewer pages than the source. Never return a document
+    # whose page count differs from the source — fall back to the original.
     try:
-        n_in = _strict_page_count(input_bytes)
         n_out = _strict_page_count(reencoded)
-        if n_in == 0 or n_out < n_in:
-            return input_bytes
     except Exception:
         logger.warning("re-encoded candidate unusable, returning input", exc_info=True)
+        return input_bytes
+    if n_out != n_in:
+        logger.warning("Kompression verworfen: %d statt %d Seiten", n_out, n_in)
         return input_bytes
     # Otherwise return whichever is smaller: the re-encoded result or the original.
     return reencoded if len(reencoded) < len(input_bytes) else input_bytes
@@ -119,6 +138,15 @@ def _strict_page_count(data: bytes) -> int:
     """Page count that RAISES on unreadable input (callers treat that as 'do not compress')."""
     with pikepdf.open(io.BytesIO(data), suppress_warnings=True) as pdf:
         return len(pdf.pages)
+
+
+def _pdfium_page_count(data: bytes) -> Optional[int]:
+    """Page count as pdfium reports it, or ``None`` if pdfium cannot open the input."""
+    try:
+        with raster.open_pdf(data, background=True, user_units=()) as doc:
+            return doc.page_count
+    except Exception:
+        return None
 
 
 class CompressionCancelled(Exception):

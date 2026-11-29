@@ -62,3 +62,60 @@ def test_none_and_raised_limit_allow_it():
     assert bc.compress_pdf_bytes(data, dpi=36, max_pages=10)
     bc.compress_all_methods(data, config=bc.CompressionConfig(max_pages=None, dpi=36))
     bc.compress_all_methods(data, config=bc.CompressionConfig(max_pages=3, dpi=36))
+
+
+# --------------------------------------------------------------------------- fail closed / two-sided guard / validation
+
+def test_unreadable_source_returns_input_without_rendering(no_render, monkeypatch, caplog):
+    def boom(data):
+        raise OSError("page count unavailable")
+
+    monkeypatch.setattr(cpb, "_strict_page_count", boom)
+    data = _pdf(3)
+    for max_pages in (500, None):
+        with caplog.at_level("WARNING", logger="belegtool_compress"):
+            assert bc.compress_pdf_bytes(data, dpi=36, max_pages=max_pages) == data
+    assert no_render == []
+    assert any("nicht lesbar" in r.getMessage() for r in caplog.records)
+
+
+def test_output_with_more_pages_than_source_is_rejected(monkeypatch):
+    data = _pdf(3)
+    monkeypatch.setattr(cpb, "_render_pdf_as_images", lambda input_bytes, **kw: _pdf(5))
+    assert bc.compress_pdf_bytes(data, dpi=36, max_pages=None) == data
+
+
+def test_output_with_fewer_pages_than_source_is_rejected(monkeypatch):
+    data = _pdf(3)
+    monkeypatch.setattr(cpb, "_render_pdf_as_images", lambda input_bytes, **kw: _pdf(2))
+    assert bc.compress_pdf_bytes(data, dpi=36, max_pages=None) == data
+
+
+def test_limit_uses_larger_pdfium_page_count_before_rendering(no_render, monkeypatch):
+    class _Doc:
+        page_count = 4  # pdfium sees more pages than pikepdf (2)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    monkeypatch.setattr(cpb.raster, "open_pdf", lambda *a, **k: _Doc())
+    with pytest.raises(bc.PageLimitExceeded, match="4.*3"):
+        bc.compress_pdf_bytes(_pdf(2), dpi=36, max_pages=3)
+    assert no_render == []
+
+
+@pytest.mark.parametrize("bad", [0, -1, True, False, 2.5, "3"])
+def test_invalid_max_pages_rejected_at_config_and_call(bad, no_render):
+    with pytest.raises(ValueError):
+        bc.CompressionConfig(max_pages=bad)
+    with pytest.raises(ValueError):
+        bc.compress_pdf_bytes(_pdf(2), dpi=36, max_pages=bad)
+    assert no_render == []
+
+
+def test_valid_max_pages_accepted():
+    assert bc.CompressionConfig(max_pages=None).max_pages is None
+    assert bc.CompressionConfig(max_pages=1).max_pages == 1

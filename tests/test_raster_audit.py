@@ -298,3 +298,31 @@ def test_background_open_still_yields_to_foreground_of_other_thread():
     assert done.wait(5)
     t.join(5)
     assert raster.PDFIUM_LOCK._fg_waiting == 0
+
+
+def test_user_units_length_mismatch_warns_once_and_defaults_missing_pages(caplog):
+    raw = make_pdf()  # one page
+    with caplog.at_level("WARNING", logger="belegtool_compress"):
+        with raster.open_pdf(raw, user_units=(2.0, 3.0)) as s:  # two units for one page
+            w_ok, _ = s.page_size(0)
+            assert s.render(0, 36).size[0] > 0
+        with raster.open_pdf(raw, user_units=(2.0, 3.0)) as s:  # same mismatch again: not logged again
+            assert s.page_size(0) == (w_ok, _)
+    warnings = [r for r in caplog.records if "UserUnit" in r.getMessage()]
+    assert len(warnings) == 1
+    with raster.open_pdf(raw, user_units=(1.0,)) as s:
+        w1, _ = s.page_size(0)
+    assert abs(w_ok - 2 * w1) < 1e-6  # page 0 keeps its own unit; the extra entry is ignored
+
+
+def test_user_units_short_list_treats_missing_pages_as_one():
+    raw = make_pdf(pages=3)
+    with raster.open_pdf(raw, user_units=(2.0,)) as s:  # only page 0 has a unit
+        w0, _ = s.page_size(0)
+        w1, _ = s.page_size(1)
+        w2, _ = s.page_size(2)
+        assert s.render(2, 36).size[0] > 0
+    with raster.open_pdf(raw, user_units=(1.0,)) as s:
+        base = s.page_size(1)[0]
+    assert abs(w0 - 2 * base) < 1e-6
+    assert abs(w1 - base) < 1e-6 and abs(w2 - base) < 1e-6
