@@ -182,6 +182,18 @@ class SystemCpuSampler:
 default_sampler = SystemCpuSampler()
 
 
+def _reset_sampler_after_fork() -> None:
+    """Child side of ``os.fork()`` only: the sampler lock may have been held by a thread that does not exist here."""
+    try:
+        default_sampler._lock = threading.Lock()
+    except Exception:  # pragma: no cover
+        pass
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_reset_sampler_after_fork)
+
+
 # --- render-cache budget sizing -------------------------------------------- #
 # The render cache budget defaults to a fraction of installed RAM (clamped),
 # instead of a fixed 200 MiB, so it scales with the machine. The user can still

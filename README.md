@@ -50,6 +50,8 @@ the host application. Origin: split out with its full history from DigitalerUnte
 - **Contract:** never open a foreground raster session (the default on a non-pool thread) and then wait for background work
   (e.g. `compress_all_methods`) on the same thread - background work queues behind every open foreground session, so it hangs. Close
   the session first (use `with`).
+- **`fork()` is safe:** after `os.fork()` / `multiprocessing` start method `fork` the child gets a fresh compress pool and a fresh, free rasterizer lock
+  (`os.register_at_fork`, child side only; the parent is untouched). pdfium itself is not fork-aware, so open documents of the parent should not be reused in the child.
 - `raster.py` is the rasterizer port: `raster.open_pdf(bytes)` -> `page_count` / `page_size(i)` / `render(i, dpi, gray)`.
   The production backend is **pypdfium2** (BSD-3-Clause / Apache-2.0, bundled pdfium); `BELEG_RASTER` selects a
   backend (`pdfium` is the default, other backends can be registered with `raster.register_backend`).

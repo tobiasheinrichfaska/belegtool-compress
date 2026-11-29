@@ -58,6 +58,7 @@ class PriorityLock:
         self._cv = threading.Condition(threading.Lock())
         self._busy = False
         self._fg_waiting = 0
+        self._epoch = 0  # bumped by ``_reset_after_fork``; a foreground registration of an older epoch is void
 
     def acquire(self, background: bool = False) -> None:
         with self._cv:
@@ -76,19 +77,47 @@ class PriorityLock:
             self._busy = False
             self._cv.notify_all()
 
-    def foreground_enter(self) -> None:
+    def foreground_enter(self) -> int:
         """Register a foreground *session*: background work waits until every such session has left, so an
-        interactive page (open + size + render = several acquisitions) is not interleaved with background renders."""
+        interactive page (open + size + render = several acquisitions) is not interleaved with background renders.
+        Returns the epoch to hand back to :meth:`foreground_leave`."""
         with self._cv:
             self._fg_waiting += 1
+            return self._epoch
 
-    def foreground_leave(self) -> None:
+    def foreground_leave(self, epoch: Optional[int] = None) -> None:
+        """Unregister a foreground session. A registration made before a ``fork()`` (older ``epoch``) is void in the
+        child, whose counters were reset, so it must not be subtracted again."""
         with self._cv:
-            self._fg_waiting -= 1
+            if epoch is None or epoch == self._epoch:
+                self._fg_waiting -= 1
             self._cv.notify_all()
+
+    def _reset_after_fork(self) -> None:
+        """Child side of ``os.fork()`` ONLY: the thread that held the lock / the foreground sessions of the parent do
+        not exist here, so start from a fresh, free lock (the old condition lock may be held forever)."""
+        self._cv = threading.Condition(threading.Lock())
+        self._busy = False
+        self._fg_waiting = 0
+        self._epoch += 1
 
 
 PDFIUM_LOCK = PriorityLock()
+
+
+def _after_fork_in_child() -> None:
+    """``os.fork()`` / ``multiprocessing`` "fork": locks held by threads that do not exist in the child would block
+    it forever. Runs in the child only (never touches the parent's state)."""
+    global _UU_LOCK
+    try:
+        PDFIUM_LOCK._reset_after_fork()
+        _UU_LOCK = threading.Lock()
+    except Exception:  # pragma: no cover - a fork handler must never raise
+        pass
+
+
+if hasattr(os, "register_at_fork"):  # not on every platform (e.g. Windows)
+    os.register_at_fork(after_in_child=_after_fork_in_child)
 
 
 # --------------------------------------------------------------------------- /UserUnit (per document, once)
@@ -152,8 +181,9 @@ class _PdfiumSession:
         self._units = _user_units(raw) if raw else ()
         self._pdf = None
         self._fg = not self._bg
+        self._fg_epoch = 0
         if self._fg:  # held until close(): keeps background work out between this session's own calls
-            PDFIUM_LOCK.foreground_enter()
+            self._fg_epoch = PDFIUM_LOCK.foreground_enter()
         try:
             self._open(raw)
         except BaseException:
@@ -190,7 +220,7 @@ class _PdfiumSession:
     def _leave_foreground(self) -> None:
         if self._fg:
             self._fg = False
-            PDFIUM_LOCK.foreground_leave()
+            PDFIUM_LOCK.foreground_leave(self._fg_epoch)
 
     def _close_locked(self) -> None:
         pdf, self._pdf = self._pdf, None

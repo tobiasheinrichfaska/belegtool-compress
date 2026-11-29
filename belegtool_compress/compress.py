@@ -8,6 +8,7 @@ import logging
 import math
 import numbers
 import operator
+import os
 import threading
 from dataclasses import dataclass
 from typing import Optional, Tuple
@@ -295,6 +296,19 @@ def compress_all_methods(
 _PARALLEL_MIN_PAGES = 50
 _compress_pool = None
 _compress_pool_lock = threading.Lock()
+
+
+def _reset_pool_after_fork() -> None:
+    """Child side of ``os.fork()`` only: the pool's threads do not exist in the child, so ``submit`` would never
+    run anything and ``result()`` would block forever. Drop the inherited pool (never shut it down: its queue and
+    locks belong to the parent) and its lock, a new pool is built on demand."""
+    global _compress_pool, _compress_pool_lock
+    _compress_pool = None
+    _compress_pool_lock = threading.Lock()
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_reset_pool_after_fork)
 
 
 def _get_compress_pool():
