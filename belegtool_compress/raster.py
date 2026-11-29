@@ -51,6 +51,9 @@ class RasterError(Exception):
 
 # --------------------------------------------------------------------------- the process-wide lock
 
+_WAIT_SAFETY_S = 0.25  # upper bound of one condition wait: safety net for a leave queued while ``_cv`` was held
+
+
 class PriorityLock:
     """Mutual exclusion with foreground priority: a background acquirer waits while any foreground
     acquirer is queued; otherwise first come, first served (by the OS condition variable).
@@ -58,7 +61,15 @@ class PriorityLock:
     A *leaked* foreground session is finalized by the garbage collector, which can run at any bytecode boundary -
     also on a thread that is inside this lock's critical section (a non-reentrant lock would deadlock on itself).
     The finalizer therefore never blocks: :meth:`foreground_leave_nowait` queues the leave and applies it at once if
-    the lock is free; otherwise the holder applies it before it leaves its critical section."""
+    the lock is free; otherwise the holder applies it before it leaves its critical section.
+
+    Wake-up invariant (every change of ``_fg_waiting`` / ``_pending`` / ``_busy`` must be followed by a notify or be
+    picked up by a waiter): (1) every writer of ``_fg_waiting``/``_busy`` holds ``_cv`` and notifies; (2) a queued leave
+    is applied by *whoever next holds ``_cv``* - acquire/release/enter/leave drain on entry/exit, the wait loop of
+    :meth:`acquire` drains before EVERY wait (a finalizer on the waiter's own thread, or one racing on another
+    thread, can queue a leave while ``_cv`` is held and the try-acquire fails); (3) the one window no drain can
+    close - a leave queued after the waiter's last ``_pending`` check but before ``wait()`` releases ``_cv`` -
+    is covered by bounding the wait (``_WAIT_SAFETY_S``), so a waiter re-checks the queue at the latest then."""
 
     def __init__(self):
         self._cv = threading.Condition(threading.Lock())
@@ -84,7 +95,7 @@ class PriorityLock:
     def _flush(self) -> None:
         """Called AFTER leaving a critical section: a finalizer that found the lock busy queued its leave after the
         holder's last drain; pick it up here (blocking is fine: no lock is held by this call)."""
-        if self._pending:
+        while self._pending:
             with self._cv:
                 self._drain_locked()
 
@@ -94,7 +105,10 @@ class PriorityLock:
                 self._fg_waiting += 1
             try:
                 while self._busy or (background and self._fg_waiting):
-                    self._cv.wait()
+                    if self._pending:  # a finalizer queued a leave while we held ``_cv``: apply it, then re-check
+                        self._drain_locked()
+                        continue
+                    self._cv.wait(_WAIT_SAFETY_S)
             finally:
                 if not background:
                     self._fg_waiting -= 1
