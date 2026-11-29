@@ -18,6 +18,12 @@ Measured parity with PyMuPDF and the decisions behind the details below: ``docs/
   work (prefetch fill, compression), so an interactive page waits for at most ONE running render. A plain
   ``threading.Lock`` measured 5x the single-page latency under 4 background threads; the priority lock ~1.7x.
   Consequence: the background pools give fairness, not parallelism (they were GIL-bound under PyMuPDF too).
+* **Close your sessions (caller contract).** ``with raster.open_pdf(raw) as doc:`` (or ``doc.close()``) closes the
+  document under the lock. A session that is leaked instead is cleaned up by the garbage collector: its foreground
+  registration is released lock-free (so background work is never starved), but pypdfium2's own finalizer then
+  calls ``FPDF_CloseDocument`` on whatever thread runs the collection, NOT under ``PDFIUM_LOCK``; if another thread
+  is mid-render at that moment this is a data race inside pdfium. Accepted (a contract violation by the caller;
+  the finalizer chain of pypdfium2 cannot be re-routed through the lock without relying on its private API).
 * **/UserUnit** is ignored by pdfium but honoured by MuPDF/Acrobat: the scale is multiplied by it here.
 * **Greyscale** is rendered as RGB and converted with Pillow (``"L"``, ITU-R 601 luminance); pdfium's native
   grayscale flag matched PyMuPDF worse. (MuPDF's own ``csGRAY`` brightens saturated colours - pure red 129

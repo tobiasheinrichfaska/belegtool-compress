@@ -68,3 +68,45 @@ def test_a_matched_leave_after_an_unmatched_one_is_still_counted():
     assert lock._fg_waiting == 1
     lock.foreground_leave(epoch)
     assert lock._fg_waiting == 0
+
+
+# --------------------------------------------------------------------------- R12-3: documented leak behaviour
+
+def _spy_close_calls(monkeypatch):
+    """Record whether the lock is busy at every pdfium ``FPDF_CloseDocument`` (the call both ``close()`` and pypdfium2's
+    garbage-collection finalizer end in; it is looked up when the document is opened, so patch before opening)."""
+    import pypdfium2._helpers.document as pdoc
+    calls = []
+    real = pdoc.pdfium_c.FPDF_CloseDocument
+
+    def spy(handle):
+        calls.append(raster.PDFIUM_LOCK._busy)
+        return real(handle)
+
+    monkeypatch.setattr(pdoc.pdfium_c, "FPDF_CloseDocument", spy)
+    return calls
+
+
+def test_an_explicitly_closed_session_closes_its_document_under_the_lock(monkeypatch):
+    """The documented contract: ``close()`` / ``with`` run the pdfium close under ``PDFIUM_LOCK``."""
+    calls = _spy_close_calls(monkeypatch)
+    with raster.open_pdf(make_pdf(pages=1), background=False) as s:
+        s.render(0, 40)
+    assert calls == [True], "the document must be closed exactly once, while the lock is held"
+    assert raster.PDFIUM_LOCK._fg_waiting == 0
+
+
+def test_a_leaked_session_is_still_cleaned_up_by_the_gc(monkeypatch):
+    """The documented limit (see the module docstring): a LEAKED session releases its foreground registration at once
+    and its document is closed by pypdfium2's finalizer (not necessarily under the lock) - nothing is left behind."""
+    lock = raster.PriorityLock()
+    monkeypatch.setattr(raster, "PDFIUM_LOCK", lock)
+    calls = _spy_close_calls(monkeypatch)
+    s = raster.open_pdf(make_pdf(pages=1), background=False)
+    s.cycle = s
+    del s
+    gc.collect()
+    lock._flush()
+    assert len(calls) == 1, "the document must be closed (by the finalizer) exactly once"
+    assert lock._fg_waiting == 0 and not lock._pending
+    assert _background_can_acquire(lock)

@@ -95,6 +95,15 @@ Dependencies: pypdfium2, Pillow, pikepdf, pypdf.
   unencrypted and without those restrictions. A source with a real password cannot be rasterized (`RasterError`; `compress_all_methods`
   returns `{}` or raises `CompressionFailed` with `strict=True`). The host warns about lost restrictions at import.
 
+- **Close rasterizer sessions** (`with raster.open_pdf(raw) as doc:` or `doc.close()`). Closing runs under the process-wide pdfium
+  lock. A leaked session is cleaned up by the garbage collector: its foreground registration is released lock-free (background work is
+  never starved), but pypdfium2's own finalizer then closes the pdfium document on whatever thread runs the collection, outside the
+  lock - a data race inside pdfium if another thread is rendering at that moment. This is a caller contract; it is not defended.
+- **Lock limits.** An asynchronous exception (`KeyboardInterrupt`, `MemoryError`) landing in one of the few-bytecode windows of
+  `PriorityLock.acquire`/`release` can leak a foreground registration or leave the lock busy (not defendable in pure Python; an
+  interrupt while waiting is handled). On Windows a background holder runs at below-normal priority, so a holder preempted by other
+  work can delay a foreground waiter beyond one render (priority inversion).
+
 ## Licensing note - rasterizer
 
 Rasterizing uses **pypdfium2** (BSD-3-Clause / Apache-2.0; the wheel bundles the pdfium binary under BSD-3-Clause and
