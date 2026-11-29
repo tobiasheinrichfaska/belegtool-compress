@@ -69,7 +69,18 @@ class PriorityLock:
     :meth:`acquire` drains before EVERY wait (a finalizer on the waiter's own thread, or one racing on another
     thread, can queue a leave while ``_cv`` is held and the try-acquire fails); (3) the one window no drain can
     close - a leave queued after the waiter's last ``_pending`` check but before ``wait()`` releases ``_cv`` -
-    is covered by bounding the wait (``_WAIT_SAFETY_S``), so a waiter re-checks the queue at the latest then."""
+    is covered by bounding the wait (``_WAIT_SAFETY_S``), so a waiter re-checks the queue at the latest then.
+
+    ``_fg_waiting`` never goes below zero (a negative count is truthy and would block background work for good).
+
+    **Accepted limits (documented, not defended):** (a) an *asynchronous* exception (``KeyboardInterrupt`` delivered
+    to the main thread, ``MemoryError``) that lands inside one of the few-bytecode windows of :meth:`acquire` /
+    :meth:`release` / :meth:`_flush` - e.g. between ``_fg_waiting += 1`` and the ``try`` that undoes it, or after
+    ``_busy = True`` before the call returns - can leak that bit of state (a stale foreground registration, or a lock
+    that stays busy). Python offers no way to make such windows atomic; an interrupt DURING ``wait()`` is handled.
+    (b) On Windows a background holder runs at below-normal thread priority; a holder preempted by unrelated
+    normal-priority work can keep a foreground waiter waiting for longer than one render (priority inversion; the
+    "at most one running render" statement assumes the holder gets CPU time)."""
 
     def __init__(self):
         self._cv = threading.Condition(threading.Lock())
@@ -77,6 +88,13 @@ class PriorityLock:
         self._fg_waiting = 0
         self._epoch = 0  # bumped by ``_reset_after_fork``; a foreground registration of an older epoch is void
         self._pending: "collections.deque[int]" = collections.deque()  # epochs of finalized sessions, not yet applied
+
+    def _unregister_locked(self) -> None:
+        """``_fg_waiting -= 1``, but never below zero (``_cv`` must be held): a negative count is truthy, so one
+        unmatched leave (a bug, or an exception delivered between a registration and its bookkeeping) would block
+        every background acquirer for good."""
+        if self._fg_waiting > 0:
+            self._fg_waiting -= 1
 
     def _drain_locked(self) -> None:
         """Apply the queued leaves (``_cv`` must be held)."""
@@ -88,7 +106,7 @@ class PriorityLock:
                 break
             drained = True
             if epoch == self._epoch:
-                self._fg_waiting -= 1
+                self._unregister_locked()
         if drained:
             self._cv.notify_all()
 
@@ -104,14 +122,14 @@ class PriorityLock:
             if not background:
                 self._fg_waiting += 1
             try:
-                while self._busy or (background and self._fg_waiting):
+                while self._busy or (background and self._fg_waiting > 0):
                     if self._pending:  # a finalizer queued a leave while we held ``_cv``: apply it, then re-check
                         self._drain_locked()
                         continue
                     self._cv.wait(_WAIT_SAFETY_S)
             finally:
                 if not background:
-                    self._fg_waiting -= 1
+                    self._unregister_locked()
             self._busy = True
             self._drain_locked()
         self._flush()
@@ -139,7 +157,7 @@ class PriorityLock:
         child, whose counters were reset, so it must not be subtracted again."""
         with self._cv:
             if epoch is None or epoch == self._epoch:
-                self._fg_waiting -= 1
+                self._unregister_locked()
             self._drain_locked()
             self._cv.notify_all()
         self._flush()
@@ -241,10 +259,11 @@ class _PdfiumSession:
         self._raw = raw
         self._units = _user_units(raw) if raw else ()
         self._pdf = None
-        self._fg = not self._bg
-        self._fg_epoch = 0
-        if self._fg:  # held until close(): keeps background work out between this session's own calls
+        self._fg = False  # "registered" flag: set only once ``foreground_enter`` has RETURNED, so a session whose
+        self._fg_epoch = 0  # registration never got counted cannot unregister (from ``__del__``) one it never made
+        if not self._bg:  # held until close(): keeps background work out between this session's own calls
             self._fg_epoch = PDFIUM_LOCK.foreground_enter()
+            self._fg = True
         try:
             self._open(raw)
         except BaseException:
