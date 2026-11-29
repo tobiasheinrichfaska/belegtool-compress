@@ -23,7 +23,7 @@ _MAX_BOX = 1e9                           # sanity bound: absurd/non-finite boxes
 def _raw(data) -> Optional[bytes]:
     if data is None:
         return None
-    if isinstance(data, (bytes, bytearray)):
+    if isinstance(data, (bytes, bytearray, memoryview)):
         return bytes(data)
     if hasattr(data, "getvalue"):
         return data.getvalue()
