@@ -24,10 +24,14 @@ RENDER_METHODS = ("jpg", "jpg_color", "png")
 ALL_METHODS = RENDER_METHODS + ("pikepdf",)
 
 
-def _check_input(data) -> None:
-    """Programmer error: the PDF must be bytes-like (``bytes``/``bytearray``/``memoryview``)."""
+def _check_input(data) -> bytes:
+    """Programmer error: the PDF must be bytes-like (``bytes``/``bytearray``/``memoryview``).
+
+    Returns the data as an exact ``bytes`` object (a no-op for ``bytes``): callers use it from then on, so a
+    ``bytearray`` is never handed back as a "result" and a multi-byte-item ``memoryview`` is measured in bytes."""
     if not isinstance(data, (bytes, bytearray, memoryview)):
         raise TypeError(f"PDF-Daten muessen bytes sein, nicht {type(data).__name__}")
+    return bytes(data)
 
 
 def _check_dpi(dpi) -> None:
@@ -86,6 +90,7 @@ class CompressionConfig:
                 ok = False
             if not ok:
                 raise ValueError(f"{name} muss eine ganze Zahl von {lo} bis {hi} sein, nicht {value!r}")
+            object.__setattr__(self, name, operator.index(value))   # numpy ints -> int (Pillow rejects np.int64 quality)
         if self.colorspace not in ("gray", "rgb"):
             raise ValueError(f"colorspace muss 'gray' oder 'rgb' sein, nicht {self.colorspace!r}")
         for name in ("max_long_edge_pt", "max_width_pt"):
@@ -123,7 +128,7 @@ def compress_pdf_bytes(input_bytes: bytes, dpi: int = 150, method: str = "jpg") 
     An unknown method or ``dpi <= 0`` raises ``ValueError`` before anything is rendered; input that cannot be
     rasterized (empty, garbage, password protected, zero pages) is returned unchanged.
     """
-    _check_input(input_bytes)
+    input_bytes = _check_input(input_bytes)
     if method not in RENDER_METHODS:
         raise ValueError(f"Unbekannte Komprimierungsmethode: {method!r} (erlaubt: {', '.join(RENDER_METHODS)})")
     _check_dpi(dpi)
@@ -214,7 +219,7 @@ def compress_all_methods(
     The result is a ``dict`` subclass (:class:`CandidateSet`): ``.errors`` carries the per-method reasons
     (the first per-page exception text included) even when other methods produced candidates.
     """
-    _check_input(input_bytes)
+    input_bytes = _check_input(input_bytes)
     dpi = config.dpi if dpi is None else dpi
     _check_dpi(dpi)
     for method in config.methods:
@@ -552,7 +557,7 @@ def reencode_pdf_structure(pdf_bytes: bytes) -> bytes:
         return buf.getvalue()
     except Exception as e:
         logger.warning("PDF-Reencode fehlgeschlagen: %s", e)
-        return pdf_bytes
+        return bytes(pdf_bytes)
 
 
 def recompress_with_pikepdf(input_bytes: bytes) -> bytes:
@@ -564,4 +569,4 @@ def recompress_with_pikepdf(input_bytes: bytes) -> bytes:
             return output.getvalue()
     except Exception as e:
         logger.warning("pikepdf-Rekomprimierung fehlgeschlagen: %s", e)
-        return input_bytes
+        return bytes(input_bytes)
