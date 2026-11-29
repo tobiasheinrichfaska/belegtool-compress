@@ -3,7 +3,8 @@
 """belegtool_compress - render-based and structural PDF compression with CPU-fairness primitives.
 
 Public surface: ``compress_all_methods``, ``compress_pdf_bytes``, ``CompressionCancelled``,
-``CompressionConfig``, ``DEFAULT_CONFIG``, ``PageLimitExceeded``, ``DEFAULT_MAX_PAGES``; helpers live in ``compress``, ``cpu`` and ``pixels``.
+``CompressionConfig``, ``DEFAULT_CONFIG``, ``PageLimitExceeded``, ``DEFAULT_MAX_PAGES``, ``reencode_pdf_structure``, ``recompress_with_pikepdf``; helpers live in
+``compress``, ``cpu``, ``pixels``, ``raster`` (rasterizer port) and ``pdfinfo``.
 """
 
 from belegtool_compress.compress import (  # noqa: F401

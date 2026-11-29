@@ -4,6 +4,7 @@ from PIL import Image
 import hashlib
 import io
 import logging
+import numbers
 import threading
 from dataclasses import dataclass, replace
 from typing import Optional, Tuple
@@ -34,6 +35,7 @@ class CompressionConfig:
         max_width_pt: Pages wider than this are scaled down to this width
             before rendering.  Set to None to disable downscaling.
         methods: Tuple of method keys tried by compress_all_methods.
+        jpeg_quality_color: JPEG quality (0–95) for the colour variant "jpg_color".
         max_pages: Page limit (default 500); None disables it.
     """
     dpi: int = 150
@@ -50,6 +52,8 @@ class CompressionConfig:
 
     def __post_init__(self):
         _validate_max_pages(self.max_pages)
+        if self.max_pages is not None:  # normalise numpy ints etc. (frozen dataclass)
+            object.__setattr__(self, "max_pages", int(self.max_pages))
 
 
 DEFAULT_MAX_PAGES = 500
@@ -63,7 +67,7 @@ def _validate_max_pages(max_pages) -> None:
     """``max_pages`` must be None (unlimited) or an int >= 1; bool is rejected although it is an int."""
     if max_pages is None:
         return
-    if isinstance(max_pages, bool) or not isinstance(max_pages, int) or max_pages < 1:
+    if isinstance(max_pages, bool) or not isinstance(max_pages, numbers.Integral) or max_pages < 1:
         raise ValueError(f"max_pages muss None oder eine ganze Zahl >= 1 sein, nicht {max_pages!r}")
 
 
@@ -99,6 +103,8 @@ def compress_pdf_bytes(input_bytes: bytes, dpi: int = 150, method: str = "jpg",
     if method not in _IMAGE_METHODS:
         raise ValueError(f"Unbekannte Komprimierungsmethode: {method}")
     _validate_max_pages(max_pages)
+    if max_pages is not None:
+        max_pages = int(max_pages)
     # Source page count, as in compress_all_methods: if it cannot be determined the input is
     # too broken to compress safely, so it is returned unchanged WITHOUT rendering.
     try:
@@ -108,10 +114,7 @@ def compress_pdf_bytes(input_bytes: bytes, dpi: int = 150, method: str = "jpg",
         return input_bytes
     if n_in == 0:
         return input_bytes  # nothing to compress (a page-less document is never "smaller")
-    if max_pages is not None:
-        # pdfium may report a different page count than pikepdf; the limit must hold for the larger one.
-        n_pdfium = _pdfium_page_count(input_bytes)
-        _check_page_limit(n_in if n_pdfium is None else max(n_in, n_pdfium), max_pages)
+    n_src = _effective_page_count(input_bytes, n_in, max_pages)
     try:
         units = raster.user_units(input_bytes)  # parsed once, shared by every worker session
         rendered = _render_pdf_as_images(input_bytes, dpi=dpi, method=method, user_units=units)
@@ -127,8 +130,8 @@ def compress_pdf_bytes(input_bytes: bytes, dpi: int = 150, method: str = "jpg",
     except Exception:
         logger.warning("re-encoded candidate unusable, returning input", exc_info=True)
         return input_bytes
-    if n_out != n_in:
-        logger.warning("Kompression verworfen: %d statt %d Seiten", n_out, n_in)
+    if n_out != n_src:
+        logger.warning("Kompression verworfen: %d statt %d Seiten", n_out, n_src)
         return input_bytes
     # Otherwise return whichever is smaller: the re-encoded result or the original.
     return reencoded if len(reencoded) < len(input_bytes) else input_bytes
@@ -147,6 +150,15 @@ def _pdfium_page_count(data: bytes) -> Optional[int]:
             return doc.page_count
     except Exception:
         return None
+
+
+def _effective_page_count(data: bytes, n_pikepdf: int, max_pages: Optional[int]) -> int:
+    """Source page count = max(pikepdf, pdfium), since the two parsers may disagree; the page limit is
+    enforced against it (``PageLimitExceeded`` before any rendering) and output must match it."""
+    n_pdfium = _pdfium_page_count(data)
+    n = n_pikepdf if n_pdfium is None else max(n_pikepdf, n_pdfium)
+    _check_page_limit(n, max_pages)
+    return n
 
 
 class CompressionCancelled(Exception):
@@ -169,6 +181,12 @@ def compress_all_methods(
     ("jpg", "jpg_color", "png", "pikepdf"). ``cancel`` is an optional predicate checked between
     methods and per page; if it returns True, ``CompressionCancelled`` is raised.
     ``dpi`` is used only when no ``config`` is given; otherwise ``config.dpi`` applies.
+
+    Raises:
+        PageLimitExceeded: the input has more pages (max of pikepdf and pdfium counts) than
+            ``config.max_pages``; raised before any rendering.
+        ValueError: ``config.methods`` contains an unknown method.
+        CompressionCancelled: ``cancel()`` returned True.
     """
     if config is None:
         config = replace(DEFAULT_CONFIG, dpi=dpi)
@@ -185,9 +203,9 @@ def compress_all_methods(
     except Exception as e:
         logger.warning("Kompression übersprungen (Quelle nicht lesbar): %s", e)
         return {}
-    _check_page_limit(n_pages, config.max_pages)
     if n_pages == 0:
         return {}  # nothing to compress (a page-less document is never "smaller")
+    n_pages = _effective_page_count(input_bytes, n_pages, config.max_pages)
 
     units = raster.user_units(input_bytes)  # once per call, shared by all methods and workers
     for method in config.methods:

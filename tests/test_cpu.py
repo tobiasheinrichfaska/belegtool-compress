@@ -99,3 +99,15 @@ def test_sampler_fully_busy_and_fully_idle():
 def test_sampler_unknown_reading_assumes_idle():
     s = SystemCpuSampler(reader=lambda: None)
     assert s.load() == 0.0
+
+
+def test_sampler_returns_last_valid_load_when_sample_missing():
+    seq = iter([(0, 0, 0), (50, 100, 0), None])
+    sampler = SystemCpuSampler(reader=lambda: next(seq))
+    assert sampler.load() == 0.0
+    assert sampler.load() == 0.5
+    assert sampler.load() == 0.5  # unreadable sample -> last valid load, not 0.0
+
+
+def test_sampler_missing_sample_without_history_is_zero():
+    assert SystemCpuSampler(reader=lambda: None).load() == 0.0

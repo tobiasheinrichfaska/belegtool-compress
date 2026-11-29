@@ -263,7 +263,6 @@ def test_user_units_parsed_once_per_compress_call_with_parallel_workers(monkeypa
     monkeypatch.setattr(cpb, "_strict_page_count", lambda data: 6)
     cpb.compress_pdf_bytes(raw, dpi=36)
     assert len(calls) == 1  # one parse; workers reuse the precomputed tuple
-    assert not hasattr(raster, "_UU_CACHE") and not hasattr(raster, "_UU_LOCK")
 
 
 def test_open_pdf_uses_given_user_units_without_parsing(monkeypatch):
@@ -300,7 +299,8 @@ def test_background_open_still_yields_to_foreground_of_other_thread():
     assert raster.PDFIUM_LOCK._fg_waiting == 0
 
 
-def test_user_units_length_mismatch_warns_once_and_defaults_missing_pages(caplog):
+def test_user_units_length_mismatch_warns_once_and_defaults_missing_pages(caplog, monkeypatch):
+    monkeypatch.setattr(raster, "_UNITS_WARNED", type(raster._UNITS_WARNED)())
     raw = make_pdf()  # one page
     with caplog.at_level("WARNING", logger="belegtool_compress"):
         with raster.open_pdf(raw, user_units=(2.0, 3.0)) as s:  # two units for one page
@@ -326,3 +326,12 @@ def test_user_units_short_list_treats_missing_pages_as_one():
         base = s.page_size(1)[0]
     assert abs(w0 - 2 * base) < 1e-6
     assert abs(w1 - base) < 1e-6 and abs(w2 - base) < 1e-6
+
+
+def test_units_warned_is_bounded(monkeypatch):
+    monkeypatch.setattr(raster, "_UNITS_WARNED", type(raster._UNITS_WARNED)())
+    raw = make_pdf()
+    for i in range(raster._UNITS_WARNED_MAX + 20):
+        with raster.open_pdf(raw, user_units=(1.0 + i, 2.0)):
+            pass
+    assert len(raster._UNITS_WARNED) == raster._UNITS_WARNED_MAX

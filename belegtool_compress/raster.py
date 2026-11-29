@@ -30,6 +30,7 @@ import io
 import logging
 import os
 import threading
+from collections import OrderedDict
 from typing import Callable, Dict, Optional, Tuple
 
 from PIL import Image
@@ -127,7 +128,8 @@ _DEFERRED_DOCS: list = []
 
 # (units, page count) pairs whose /UserUnit length mismatch has already been logged.
 _UNITS_WARN_LOCK = threading.Lock()
-_UNITS_WARNED: set = set()
+_UNITS_WARNED: "OrderedDict[tuple, None]" = OrderedDict()  # bounded, oldest evicted first
+_UNITS_WARNED_MAX = 64
 
 
 def _park_document(pdf) -> None:
@@ -210,11 +212,13 @@ class _PdfiumSession:
         1.0 (``_unit``), and the mismatch is logged once per (units, count) pair, not once per worker session."""
         if not self._units or len(self._units) == self._count:
             return
-        key = (self._units, self._count)
+        key = (len(self._units), self._count, hash(tuple(self._units)))
         with _UNITS_WARN_LOCK:
             if key in _UNITS_WARNED:
                 return
-            _UNITS_WARNED.add(key)
+            _UNITS_WARNED[key] = None
+            while len(_UNITS_WARNED) > _UNITS_WARNED_MAX:
+                _UNITS_WARNED.popitem(last=False)
         logger.warning("/UserUnit-Liste hat %d Einträge, das Dokument %d Seiten; fehlende Seiten nutzen 1.0",
                        len(self._units), self._count)
 

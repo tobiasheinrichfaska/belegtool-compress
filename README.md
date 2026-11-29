@@ -10,8 +10,9 @@ the host application. Origin: split out with its full history from DigitalerUnte
 
 ## What it does
 
-- `compress_all_methods(pdf_bytes, dpi, config, cancel)` -> `{method: bytes}`, only candidates smaller than the
-  input and with an **unchanged page count** (a variant that lost a page is never offered), smallest first.
+- `compress_all_methods(input_bytes, dpi, config, cancel)` -> `{method: bytes}`, only candidates smaller than the
+  input and with an **unchanged page count** (a variant that lost a page is never offered), smallest first. It raises `PageLimitExceeded` (before rendering) when the input exceeds `max_pages`, and
+  `ValueError` for unknown methods.
 - `CompressionConfig` centralises DPI, JPEG quality, PNG level, colour space, max width; `CompressionCancelled`
   is raised through the page loop when `cancel()` returns true.
 - Large documents (>= 50 pages) rasterise on a capped, below-normal-priority thread pool (`cpu.py`:
@@ -36,8 +37,9 @@ Dependencies: pypdfium2, Pillow, pikepdf, pypdf.
 
 ## Limits
 
-- Pixels per rendered page are capped at 64 MP (`MAX_RENDER_PIXELS`, enforced by `pixels.py`). This is the only
-  pixel guard.
+- Pixels per rendered page are clamped to 64 MP (`MAX_RENDER_PIXELS`, enforced by `pixels.py`) by lowering the DPI.
+  In addition `raster.py` enforces a hard 256 MP bitmap ceiling (`MAX_BITMAP_PIXELS`) and raises `RasterError`
+  for a page that would exceed it.
 - Page count is capped at `DEFAULT_MAX_PAGES = 500`: larger inputs raise `PageLimitExceeded` (a `ValueError`)
   before any rendering. Override with `compress_pdf_bytes(..., max_pages=N)` or
   `CompressionConfig(max_pages=N)` for `compress_all_methods`; `None` means unlimited. There is still

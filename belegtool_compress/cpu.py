@@ -156,7 +156,7 @@ class SystemCpuSampler:
             # Sample inside the lock so concurrent callers store baselines in read order.
             sample = self._reader()
             if sample is None:
-                return 0.0  # unknown → assume idle (don't throttle blindly)
+                return self._last_load  # unknown sample → keep the last valid reading (0.0 if none yet)
             idle_t, kernel_t, user_t = sample
             prev = self._prev
             self._prev = sample  # always adopt the new counters as the baseline
