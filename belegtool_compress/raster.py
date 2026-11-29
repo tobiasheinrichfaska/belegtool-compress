@@ -101,6 +101,28 @@ class PriorityLock:
 
 PDFIUM_LOCK = PriorityLock()
 
+# Documents whose session was garbage-collected while PDFIUM_LOCK was busy. They are parked here (not freed
+# unlocked by pypdfium2's finalizer) and closed under PDFIUM_LOCK by the next session acquire/close/__del__.
+_DEFERRED_LOCK = threading.Lock()
+_DEFERRED_DOCS: list = []
+
+
+def _park_document(pdf) -> None:
+    with _DEFERRED_LOCK:
+        _DEFERRED_DOCS.append(pdf)
+
+
+def _drain_deferred() -> None:
+    """Close parked documents. The caller must hold PDFIUM_LOCK. Never raises."""
+    with _DEFERRED_LOCK:
+        docs = list(_DEFERRED_DOCS)
+        _DEFERRED_DOCS.clear()
+    for pdf in docs:
+        try:
+            pdf.close()
+        except Exception:  # pragma: no cover
+            pass
+
 
 # --------------------------------------------------------------------------- /UserUnit (per document, once)
 
@@ -169,6 +191,7 @@ class _PdfiumSession:
         pdfium = _pdfium()
         PDFIUM_LOCK.acquire(self._bg)
         try:
+            _drain_deferred()
             try:
                 self._pdf = pdfium.PdfDocument(raw)
                 try:  # form fields only draw when the form environment exists; documents without forms: no-op
@@ -214,6 +237,7 @@ class _PdfiumSession:
         self._check(index)
         PDFIUM_LOCK.acquire(self._bg)
         try:
+            _drain_deferred()
             page = self._pdf[index]
             try:
                 w, h = page.get_size()
@@ -231,6 +255,7 @@ class _PdfiumSession:
         scale = dpi * self._unit(index) / 72.0
         PDFIUM_LOCK.acquire(self._bg)
         try:
+            _drain_deferred()
             page = self._pdf[index]
             try:
                 w, h = page.get_size()
@@ -258,18 +283,24 @@ class _PdfiumSession:
                 PDFIUM_LOCK.acquire(self._bg)
                 try:
                     self._close_locked()
+                    _drain_deferred()
                 finally:
                     PDFIUM_LOCK.release()
         finally:
             self._leave_foreground()
 
     def __del__(self):  # a leaked foreground session must never starve background work for good
-        try:  # close the document under the lock, or pypdfium2's finalizer frees it outside PDFIUM_LOCK
-            if self._pdf is not None and PDFIUM_LOCK.try_acquire():
-                try:
-                    self._close_locked()
-                finally:
-                    PDFIUM_LOCK.release()
+        try:  # close the document under the lock, or park it: pypdfium2's finalizer must never free it unlocked
+            if self._pdf is not None:
+                if PDFIUM_LOCK.try_acquire():
+                    try:
+                        self._close_locked()
+                        _drain_deferred()
+                    finally:
+                        PDFIUM_LOCK.release()
+                else:
+                    pdf, self._pdf = self._pdf, None
+                    _park_document(pdf)
         except Exception:
             pass
         try:

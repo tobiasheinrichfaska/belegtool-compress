@@ -17,21 +17,36 @@ def test_worker_count_ignores_superscript_digit_override():
 
 
 def test_sampler_stores_baselines_in_read_order_under_concurrency():
-    readings = iter([(0, 0, 0), (10, 100, 0), (20, 200, 0)])
-    gate = threading.Lock()
+    # Deterministic interleaving: thread A is parked inside the reader (for at most 0.5 s) until
+    # thread B also reaches it. Reads happen in order A, B. If the read were not serialised with
+    # the store (pre-fix), B would store its later sample first and A would overwrite it with the
+    # earlier one, so _prev would not match the last read.
+    a_sample, b_sample = (0, 0, 0), (10, 100, 0)
+    reads = []
+    a_in_reader = threading.Event()
+    b_in_reader = threading.Event()
 
     def reader():
-        with gate:
-            return next(readings)
+        if not reads:
+            reads.append(a_sample)
+            a_in_reader.set()
+            b_in_reader.wait(0.5)  # on fixed code B is blocked on the lock, so this times out
+            return a_sample
+        reads.append(b_sample)
+        b_in_reader.set()
+        return b_sample
 
     s = SystemCpuSampler(reader=reader)
-    threads = [threading.Thread(target=s.load) for _ in range(3)]
-    for t in threads:
-        t.start()
-    for t in threads:
-        t.join()
+    ta = threading.Thread(target=s.load)
+    tb = threading.Thread(target=s.load)
+    ta.start()
+    assert a_in_reader.wait(2)
+    tb.start()
+    ta.join()
+    tb.join()
     # The stored baseline must be the last sample read, never an earlier one.
-    assert s._prev == (20, 200, 0)
+    assert reads == [a_sample, b_sample]
+    assert s._prev == reads[-1]
 
 
 @pytest.mark.parametrize("w, h", [

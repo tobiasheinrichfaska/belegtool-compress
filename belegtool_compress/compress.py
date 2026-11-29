@@ -113,6 +113,8 @@ def compress_all_methods(
     """
     if config is None:
         config = replace(DEFAULT_CONFIG, dpi=dpi)
+    elif dpi != DEFAULT_CONFIG.dpi:
+        logger.warning("dpi=%s ignored: config is given, using config.dpi=%s", dpi, config.dpi)
     unknown = [m for m in config.methods if m not in _KNOWN_METHODS]
     if unknown:
         raise ValueError(f"Unbekannte Komprimierungsmethode: {unknown[0]}")
