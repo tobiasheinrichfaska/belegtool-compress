@@ -142,6 +142,7 @@ class SystemCpuSampler:
     def __init__(self, reader: Optional[Callable[[], Optional[tuple]]] = None):
         self._reader = reader or self._read_system_times
         self._prev: Optional[tuple] = None
+        self._last = 0.0
         self._lock = threading.Lock()
 
     @staticmethod
@@ -161,21 +162,25 @@ class SystemCpuSampler:
             return None
 
     def load(self) -> float:
-        sample = self._reader()
-        if sample is None:
-            return 0.0  # unknown → assume idle (don't throttle blindly)
-        idle_t, kernel_t, user_t = sample
-        with self._lock:
+        with self._lock:  # read + delta under one lock: samples cannot be stored out of order
+            sample = self._reader()
+            if sample is None:
+                return 0.0  # unknown → assume idle (don't throttle blindly)
+            idle_t, kernel_t, user_t = sample
             prev = self._prev
+            if prev is None:
+                self._prev = sample
+                return 0.0
+            d_idle = idle_t - prev[0]
+            d_total = (kernel_t - prev[1]) + (user_t - prev[2])  # kernel already counts idle
+            if d_total <= 0:  # the counters have not advanced (coarse ~15 ms tick) or went backwards:
+                if d_total < 0:  # keep the baseline for a stalled counter, restart it after a backwards jump
+                    self._prev = sample
+                return self._last
             self._prev = sample
-        if prev is None:
-            return 0.0
-        d_idle = idle_t - prev[0]
-        d_total = (kernel_t - prev[1]) + (user_t - prev[2])  # kernel already counts idle
-        if d_total <= 0:
-            return 0.0
-        busy = d_total - d_idle
-        return max(0.0, min(1.0, busy / d_total))
+            busy = d_total - d_idle
+            self._last = max(0.0, min(1.0, busy / d_total))
+            return self._last
 
 
 # process-wide default sampler (the render service uses this unless injected)

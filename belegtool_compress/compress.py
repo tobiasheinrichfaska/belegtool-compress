@@ -195,7 +195,7 @@ class CandidateSet(dict):
 def compress_all_methods(
     input_bytes: bytes,
     dpi: Optional[float] = None,
-    config: CompressionConfig = DEFAULT_CONFIG,
+    config: Optional[CompressionConfig] = DEFAULT_CONFIG,
     cancel=None,
     strict: bool = False,
 ) -> CandidateSet:
@@ -222,7 +222,11 @@ def compress_all_methods(
 
     The result is a ``dict`` subclass (:class:`CandidateSet`): ``.errors`` carries the per-method reasons
     (the first per-page exception text included) even when other methods produced candidates.
+
+    ``config=None`` means ``DEFAULT_CONFIG``.
     """
+    if config is None:
+        config = DEFAULT_CONFIG
     input_bytes = _check_input(input_bytes)
     dpi = config.dpi if dpi is None else dpi
     _check_dpi(dpi)

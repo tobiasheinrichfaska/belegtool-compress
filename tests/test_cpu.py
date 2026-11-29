@@ -109,3 +109,13 @@ def test_worker_count_signature_does_not_embed_the_environment(monkeypatch):
     assert worker_count() == 3
     monkeypatch.setenv("BELEG_WORKERS", "2")
     assert worker_count() == 2
+
+
+def test_sampler_stalled_counter_keeps_baseline_round15():
+    from belegtool_compress.cpu import SystemCpuSampler
+    seq = iter([(0, 100, 100), (10, 110, 110), (10, 110, 110), (20, 220, 220)])
+    s = SystemCpuSampler(reader=lambda: next(seq))
+    out = [s.load() for _ in range(4)]
+    assert out[0] == 0.0 and out[1] == 0.5
+    assert out[2] == 0.5                      # stalled counter: last value, not "idle"
+    assert out[3] > 0.9                       # baseline kept: (20-10)/ (110+110-... ) -> busy again

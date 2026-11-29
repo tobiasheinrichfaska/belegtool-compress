@@ -10,6 +10,14 @@ readme = "README.md"
 requires-python = ">=3.12"
 license = "AGPL-3.0-or-later"
 license-files = ["LICENSE", "COPYING"]
+keywords = ["pdf", "compression", "pdfium", "pikepdf"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Operating System :: OS Independent",
+    "Topic :: Multimedia :: Graphics :: Graphics Conversion",
+    "Typing :: Typed",
+]
 # Rasterizing: pypdfium2 (BSD-3-Clause / Apache-2.0, bundled pdfium). PyMuPDF (AGPL) is only the optional test oracle.
 # Floors = the oldest versions the full suite was run against (CI job "floors"); verified at the floors on Python 3.12 ONLY
 # (3.13/3.14 need newer pikepdf/Pillow wheels anyway). Older probes failed: Pillow 10.1 (RGB -> I;16), pypdfium2 5.0 (parity tolerance).
@@ -19,8 +27,15 @@ dependencies = ["pypdfium2>=5.15,<6", "Pillow>=10.3", "pikepdf>=8.7", "pypdf>=4.
 oracle = ["PyMuPDF", "numpy"]          # parity oracle + fixture generator for the tests (AGPL-3.0 / Artifex; not a runtime dependency)
 dev = ["pytest", "pytest-timeout", "PyMuPDF", "numpy"]
 
+[project.urls]
+Homepage = "https://github.com/tobiasheinrichfaska/belegtool-compress"
+Source = "https://github.com/tobiasheinrichfaska/belegtool-compress"
+
 [tool.setuptools]
 packages = ["belegtool_compress"]
+
+[tool.setuptools.package-data]
+belegtool_compress = ["py.typed"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
