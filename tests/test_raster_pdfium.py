@@ -178,35 +178,31 @@ def test_registered_backend_is_selected_by_env(monkeypatch):
 
 # ---- the process-wide lock (pdfium is not thread safe) ----------------------------------------------
 
-def test_priority_lock_is_exclusive():
-    lock = raster.PriorityLock()
+def test_pdfium_lock_is_exclusive():
     inside, peak, errors = [0], [0], []
 
-    def work():
+    def work(background):
         for _ in range(200):
-            lock.acquire(background=True)
-            try:
+            with raster._pdfium_call(background):
                 inside[0] += 1
                 peak[0] = max(peak[0], inside[0])
                 inside[0] -= 1
-            finally:
-                lock.release()
 
-    ts = [threading.Thread(target=work) for _ in range(6)]
+    ts = [threading.Thread(target=work, args=(i % 2 == 0,)) for i in range(6)]
     [t.start() for t in ts]
     [t.join() for t in ts]
     assert peak[0] == 1 and not errors
+    assert raster._fg == 0
 
 
 def test_foreground_overtakes_waiting_background():
-    lock = raster.PriorityLock()
     order = []
-    lock.acquire(background=True)  # a background render is running
+    holder = raster._pdfium_call(True)  # a background render is running
+    holder.__enter__()
 
     def waiter(name, bg):
-        lock.acquire(background=bg)
-        order.append(name)
-        lock.release()
+        with raster._pdfium_call(bg):
+            order.append(name)
 
     bgs = [threading.Thread(target=waiter, args=(f"bg{i}", True)) for i in range(3)]
     [t.start() for t in bgs]
@@ -214,33 +210,10 @@ def test_foreground_overtakes_waiting_background():
     fg = threading.Thread(target=waiter, args=("fg", False))
     fg.start()
     time.sleep(0.1)
-    lock.release()
+    holder.__exit__(None, None, None)
     [t.join(5) for t in bgs + [fg]]
     assert order[0] == "fg", order
     assert sorted(order) == ["bg0", "bg1", "bg2", "fg"]
-
-
-def test_open_foreground_session_keeps_background_work_out_between_its_calls():
-    """An interactive page = open + size + render (several lock acquisitions): background work must not slip in
-    between them, or the page waits for a whole background render at EVERY step (measured ~3x single-page latency)."""
-    data = make_pdf()
-    got = []
-
-    def background():
-        raster.PDFIUM_LOCK.acquire(background=True)
-        got.append(1)
-        raster.PDFIUM_LOCK.release()
-
-    fg = raster.open_pdf(data, background=False)
-    t = threading.Thread(target=background)
-    t.start()
-    fg.page_size(0)
-    fg.render(0, 50)
-    time.sleep(0.1)
-    assert not got, "background work ran while a foreground session was open"
-    fg.close()
-    t.join(5)
-    assert got == [1]
 
 
 def test_background_session_does_not_block_other_background_work():
@@ -253,15 +226,15 @@ def test_background_session_does_not_block_other_background_work():
     def session():
         s = raster.open_pdf(make_pdf(), background=True)
         try:
-            state["fg_waiting"] = raster.PDFIUM_LOCK._fg_waiting
+            state["fg"] = raster._fg
             opened.set()
             release.wait(10)
         finally:
             s.close()
 
     def other():
-        raster.PDFIUM_LOCK.acquire(background=True)
-        raster.PDFIUM_LOCK.release()
+        with raster._pdfium_call(True):
+            pass
         done.set()
 
     t_session = threading.Thread(target=session, daemon=True)
@@ -271,7 +244,7 @@ def test_background_session_does_not_block_other_background_work():
         assert opened.wait(5), "opening a background session blocked"
         t_other.start()
         assert done.wait(5), "a background session blocked other background work"
-        assert state["fg_waiting"] == 0
+        assert state["fg"] == 0
     finally:
         release.set()
         t_session.join(5)
@@ -282,8 +255,9 @@ def test_background_session_does_not_block_other_background_work():
 def test_failed_foreground_open_releases_its_priority():
     with pytest.raises(raster.RasterError):
         raster.open_pdf(b"%PDF-1.4 kaputt", background=False)
-    raster.PDFIUM_LOCK.acquire(background=True)  # must not wait forever
-    raster.PDFIUM_LOCK.release()
+    assert raster._fg == 0
+    with raster._pdfium_call(True):  # must not wait
+        pass
 
 
 def test_threads_with_own_sessions_render_identical_bytes():

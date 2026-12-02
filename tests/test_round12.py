@@ -23,54 +23,15 @@ def _background_can_acquire(lock, seconds=5) -> bool:
 
 # --------------------------------------------------------------------------- R12-2: counter never below zero
 
-def test_a_failed_foreground_enter_does_not_unregister_what_it_never_registered(monkeypatch):
-    """R12-2: ``_fg`` was set BEFORE ``foreground_enter()`` returned; an (asynchronous) exception raised inside it before
-    the registration was counted left a half-built session whose ``__del__`` subtracted a registration it never made:
-    ``_fg_waiting == -1`` is truthy, so every background acquirer waited forever."""
-    lock = raster.PriorityLock()
-    monkeypatch.setattr(raster, "PDFIUM_LOCK", lock)
-
-    def interrupted():
-        raise KeyboardInterrupt()  # stands for any exception delivered before the registration was counted
-
-    other_epoch = lock.foreground_enter()  # an unrelated, live foreground session: its registration must survive
-    monkeypatch.setattr(lock, "foreground_enter", interrupted)
-    try:
-        raster.open_pdf(make_pdf(pages=1), background=False)
-    except KeyboardInterrupt:
-        pass
-    else:  # pragma: no cover
-        pytest.fail("the injected exception was swallowed")
-    gc.collect()
-    lock._flush()
-    assert lock._fg_waiting == 1 and not lock._pending, "the half-built session unregistered somebody else's registration"
-    lock.foreground_leave(other_epoch)
-    assert lock._fg_waiting == 0
-    assert _background_can_acquire(lock), "a background acquirer is starved by a registration that was never made"
-
-
-@pytest.mark.parametrize("leave", ["blocking", "nowait", "nowait_epoch_none_blocking"])
-def test_an_unmatched_leave_cannot_drive_the_counter_negative(leave):
-    """Defence in depth: whatever bug produces an unmatched leave, ``_fg_waiting`` stays >= 0 so background work is
-    not blocked for good (a negative count is truthy)."""
-    lock = raster.PriorityLock()
-    if leave == "blocking":
-        lock.foreground_leave(lock._epoch)
-    elif leave == "nowait":
-        lock.foreground_leave_nowait(lock._epoch)
-    else:
-        lock.foreground_leave(None)
-    assert lock._fg_waiting == 0
-    assert _background_can_acquire(lock)
-
-
-def test_a_matched_leave_after_an_unmatched_one_is_still_counted():
-    lock = raster.PriorityLock()
-    lock.foreground_leave(lock._epoch)  # unmatched: clamped
-    epoch = lock.foreground_enter()
-    assert lock._fg_waiting == 1
-    lock.foreground_leave(epoch)
-    assert lock._fg_waiting == 0
+def test_an_unmatched_unregister_cannot_drive_the_counter_negative():
+    """Defence in depth: a negative ``_fg`` is truthy and would hold background work back (until the cap) for every
+    later registration to come."""
+    assert raster._fg == 0
+    raster._unregister_fg()
+    assert raster._fg == 0
+    with raster._pdfium_call(False):
+        assert raster._fg == 1
+    assert raster._fg == 0
 
 
 # --------------------------------------------------------------------------- R12-3: documented leak behaviour
@@ -84,7 +45,7 @@ def _spy_close_calls(monkeypatch):
     real = pdoc.pdfium_c.FPDF_CloseDocument
 
     def spy(handle):
-        calls.append(raster.PDFIUM_LOCK._busy)
+        calls.append(raster._LOCK.locked())
         return real(handle)
 
     monkeypatch.setattr(pdoc.pdfium_c, "FPDF_CloseDocument", spy)
@@ -93,26 +54,35 @@ def _spy_close_calls(monkeypatch):
 
 @pytest.mark.usefixtures("no_auto_gc")
 def test_an_explicitly_closed_session_closes_its_document_under_the_lock(monkeypatch):
-    """The documented contract: ``close()`` / ``with`` run the pdfium close under ``PDFIUM_LOCK``."""
+    """The documented contract: ``close()`` / ``with`` run the pdfium close under ``_LOCK``."""
     calls = _spy_close_calls(monkeypatch)
     with raster.open_pdf(make_pdf(pages=1), background=False) as s:
         s.render(0, 40)
     assert calls == [True], "the document must be closed exactly once, while the lock is held"
-    assert raster.PDFIUM_LOCK._fg_waiting == 0
+    assert raster._fg == 0
 
 
 @pytest.mark.usefixtures("no_auto_gc")
-def test_a_leaked_session_is_still_cleaned_up_by_the_gc(monkeypatch):
-    """The documented limit (see the module docstring): a LEAKED session releases its foreground registration at once
-    and its document is closed by pypdfium2's finalizer (not necessarily under the lock) - nothing is left behind."""
-    lock = raster.PriorityLock()
-    monkeypatch.setattr(raster, "PDFIUM_LOCK", lock)
+def test_a_dropped_session_closes_its_document_in_del_under_the_lock(monkeypatch):
+    """A session that is merely dropped (refcount reaches zero) closes its document in ``__del__`` through the same
+    non-blocking path as ``close()``: exactly once, under the lock when it is free, and it holds no registration."""
+    calls = _spy_close_calls(monkeypatch)
+    s = raster.open_pdf(make_pdf(pages=1), background=False)
+    del s
+    assert calls == [True], "the document must be closed exactly once, under the lock"
+    assert raster._fg == 0
+
+
+@pytest.mark.usefixtures("no_auto_gc")
+def test_a_leaked_cyclic_session_is_still_cleaned_up_by_the_gc(monkeypatch):
+    """The documented limit (module docstring): for CYCLIC garbage the collector runs pypdfium2's weakref finalizer
+    BEFORE ``__del__``, so the document is closed on the collecting thread, not necessarily under the lock. It is
+    closed exactly once, holds no registration, and background work is never held back."""
     calls = _spy_close_calls(monkeypatch)
     s = raster.open_pdf(make_pdf(pages=1), background=False)
     s.cycle = s
     del s
     gc.collect()
-    lock._flush()
     assert len(calls) == 1, "the document must be closed (by the finalizer) exactly once"
-    assert lock._fg_waiting == 0 and not lock._pending
-    assert _background_can_acquire(lock)
+    assert raster._fg == 0
+    assert _within_deadline(lambda: raster.open_pdf(make_pdf(pages=1), background=True).close(), 5)

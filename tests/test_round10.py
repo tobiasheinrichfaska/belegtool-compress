@@ -52,100 +52,6 @@ import threading
 from belegtool_compress import raster
 
 
-def _leak_cyclic_foreground_session(data: bytes) -> None:
-    s = raster.open_pdf(data, background=False)  # never closed; cyclic so only the GC (not refcounting) finalizes it
-    s.cycle = s
-
-
-def _within_deadline(fn, seconds=15) -> bool:
-    t = threading.Thread(target=fn, daemon=True)
-    t.start()
-    t.join(seconds)
-    return not t.is_alive()
-
-
-def _gc_inside_critical_section(lock, when):
-    """Make the GC run inside the lock's own critical section (before / after its pending-drain), the way it can at
-    any bytecode boundary on a thread that holds the condition lock."""
-    real = lock._drain_locked
-    fired = []
-
-    def drain():
-        if fired:
-            return real()
-        fired.append(1)
-        if when == "before":
-            gc.collect()
-        real()
-        if when == "after":
-            gc.collect()
-
-    lock._drain_locked = drain
-
-
-@pytest.mark.usefixtures("no_auto_gc")
-@pytest.mark.parametrize("when", ["before", "after"])
-@pytest.mark.parametrize("op", ["acquire", "release", "enter", "leave"])
-def test_gc_finalizing_a_leaked_session_inside_the_lock_does_not_deadlock(monkeypatch, when, op):
-    """R10-3: ``_PdfiumSession.__del__`` took the (non-reentrant) condition lock; a GC run inside the lock's critical
-    section on the same thread deadlocked on itself. The finalizer is now lock-free when the lock is busy and the
-    holder applies the queued leave before/after it leaves its critical section."""
-    lock = raster.PriorityLock()  # isolated: a regression must not poison the shared lock for later tests
-    monkeypatch.setattr(raster, "PDFIUM_LOCK", lock)
-    _leak_cyclic_foreground_session(make_pdf(pages=1))
-    assert lock._fg_waiting == 1
-    lock._fg_waiting += 1  # the operation under test needs its own registration for "leave"
-    _gc_inside_critical_section(lock, when)
-
-    def operation():
-        if op == "acquire":
-            lock.acquire(False)
-            lock.release()
-        elif op == "release":
-            lock.release()
-        elif op == "enter":
-            lock.foreground_enter()
-            lock._fg_waiting -= 1
-        else:
-            lock.foreground_leave()
-
-    assert _within_deadline(operation), f"GC inside {op} ({when} the drain) deadlocked"
-    expected = 0 if op == "leave" else 1  # own registration (+1) minus the operation's own change, minus the finalized session
-    assert lock._fg_waiting == expected, "the queued leave of the finalized session was lost or applied twice"
-    assert not lock._pending
-
-
-@pytest.mark.usefixtures("no_auto_gc")
-def test_finalized_foreground_session_wakes_a_waiting_background_acquirer(monkeypatch):
-    lock = raster.PriorityLock()
-    monkeypatch.setattr(raster, "PDFIUM_LOCK", lock)
-    _leak_cyclic_foreground_session(make_pdf(pages=1))
-    woke = threading.Event()
-
-    def background_waiter():
-        lock.acquire(True)
-        woke.set()
-        lock.release()
-
-    t = threading.Thread(target=background_waiter, daemon=True)
-    t.start()
-    assert not woke.wait(0.3), "the background acquirer must wait behind the (leaked) foreground session"
-    gc.collect()
-    assert woke.wait(15), "background acquirer starved behind a finalized foreground session"
-    t.join(5)
-    assert lock._fg_waiting == 0
-
-
-@pytest.mark.usefixtures("no_auto_gc")
-def test_finalizing_a_leaked_session_outside_a_critical_section_releases_it_at_once(monkeypatch):
-    lock = raster.PriorityLock()
-    monkeypatch.setattr(raster, "PDFIUM_LOCK", lock)
-    _leak_cyclic_foreground_session(make_pdf(pages=1))
-    assert lock._fg_waiting == 1
-    gc.collect()
-    assert lock._fg_waiting == 0 and not lock._pending
-
-
 # --------------------------------------------------------------------------- R10-4: the real round-10 survivors
 """Equivalent / no-op mutants of the round-10 run, deliberately WITHOUT a test (13):
   * ``png_compress_level`` 6 -> 5 in the compressor default: any deflate level decodes to identical pixels and
@@ -205,28 +111,18 @@ def test_the_pdfium_document_is_closed_exactly_once(monkeypatch):
     assert closed == [1]
 
 
-def test_a_failed_open_releases_its_foreground_registration_immediately(monkeypatch):
-    """Kills (#65): without ``except BaseException: self._leave_foreground()`` a failed open keeps its foreground
-    registration for as long as the exception (and its traceback frame) is alive, and every background render
-    blocks until then."""
-    lock = raster.PriorityLock()
-    monkeypatch.setattr(raster, "PDFIUM_LOCK", lock)
+def test_a_failed_open_releases_its_foreground_registration_immediately():
+    """Kills: a failed open keeping its foreground registration for as long as the exception (and its traceback
+    frame) is alive, so that every background render blocks until then."""
     kept = None
     try:
         raster.open_pdf(b"%PDF-garbage", background=False)
     except raster.RasterError as e:
         kept = e
     assert kept is not None
-    assert lock._fg_waiting == 0
-    done = threading.Event()
-
-    def background():
-        lock.acquire(True)
-        lock.release()
-        done.set()
-
-    threading.Thread(target=background, daemon=True).start()
-    assert done.wait(15), "a background acquirer is blocked by a failed open's registration"
+    assert raster._fg == 0
+    with raster._pdfium_call(True):
+        pass
 
 
 def _pdf_with_boxes(media, crop):

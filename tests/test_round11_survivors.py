@@ -34,8 +34,6 @@ def test_documented_defaults_are_pinned():
 def test_a_document_whose_length_fails_after_opening_is_closed(monkeypatch):
     """Kills removing ``self._close_locked()`` from the failed-open path (the pdfium document leaked)."""
     import pypdfium2 as pdfium
-    lock = raster.PriorityLock()
-    monkeypatch.setattr(raster, "PDFIUM_LOCK", lock)
     closed = []
     real_close = pdfium.PdfDocument.close
 
@@ -51,7 +49,7 @@ def test_a_document_whose_length_fails_after_opening_is_closed(monkeypatch):
     with pytest.raises(raster.RasterError):
         raster.open_pdf(make_pdf(pages=1), background=False)
     assert closed == [1]
-    assert lock._fg_waiting == 0 and not lock._busy
+    assert raster._fg == 0 and not raster._LOCK.locked()
 
 
 def test_worker_count_without_a_known_cpu_count_assumes_two_cores(monkeypatch):

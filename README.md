@@ -45,12 +45,11 @@ the host application. Origin: split out with its full history from DigitalerUnte
   `max(1, int(dpi * scale))`, so for such a page it stays at the floor of 1 and the bitmap is rendered unscaled first. Do not feed untrusted PDFs to an unsandboxed process with little RAM.
 - Large documents (>= 50 pages) rasterise on a capped, below-normal-priority thread pool (`cpu.py`:
   `worker_count`, `set_current_thread_below_normal`, `SystemCpuSampler`, RDP-aware caps, `BELEG_WORKERS` override).
-  pdfium is not thread safe, so every rasterizer call runs under one process-wide **priority lock**; the pool
-  gives fairness (an interactive page overtakes background work), not raw throughput.
-- **Contract:** never open a foreground raster session (the default on a non-pool thread) and then wait for background work
-  (e.g. `compress_all_methods`) on the same thread - background work queues behind every open foreground session, so it hangs. Close
-  the session first (use `with`). A session that is leaked anyway is released by its finalizer (never blocking, also when the GC
-  runs inside the lock's own critical section); a waiting background acquirer re-checks that queue at least every 0.25 s.
+  pdfium is not thread safe, so every rasterizer call runs under one process-wide lock; foreground calls are
+  counted per call and background calls wait for them (polling, at most 0.5 s per call); the pool gives fairness
+  (an interactive page overtakes background work), not raw throughput.
+- **No session contract any more:** foreground priority is held per rasterizer CALL (open, `page_size`, `render`), not per open
+  session, so an open foreground session never blocks background work (also not on the same thread).
 - **`fork()` is safe:** after `os.fork()` / `multiprocessing` start method `fork` the child gets a fresh compress pool and a fresh, free rasterizer lock
   (`os.register_at_fork`, child side only; the parent is untouched). pdfium itself is not fork-aware, so open documents of the parent should not be reused in the child.
 - `raster.py` is the rasterizer port: `raster.open_pdf(bytes)` -> `page_count` / `page_size(i)` / `render(i, dpi, gray)`.
@@ -96,14 +95,16 @@ Dependencies: pypdfium2, Pillow, pikepdf, pypdf.
   unencrypted and without those restrictions. A source with a real password cannot be rasterized (`RasterError`; `compress_all_methods`
   returns `{}` or raises `CompressionFailed` with `strict=True`). The host warns about lost restrictions at import.
 
-- **Close rasterizer sessions** (`with raster.open_pdf(raw) as doc:` or `doc.close()`). Closing runs under the process-wide pdfium
-  lock. A leaked session is cleaned up by the garbage collector: its foreground registration is released lock-free (background work is
-  never starved), but pypdfium2's own finalizer then closes the pdfium document on whatever thread runs the collection, outside the
-  lock - a data race inside pdfium if another thread is rendering at that moment. This is a caller contract; it is not defended.
-- **Lock limits.** An asynchronous exception (`KeyboardInterrupt`, `MemoryError`) landing in one of the few-bytecode windows of
-  `PriorityLock.acquire`/`release` can leak a foreground registration or leave the lock busy (not defendable in pure Python; an
-  interrupt while waiting is handled). On Windows a background holder runs at below-normal priority, so a holder preempted by other
-  work can delay a foreground waiter beyond one render (priority inversion).
+- **Close rasterizer sessions** (`with raster.open_pdf(raw) as doc:` or `doc.close()`). `close()` and the finalizer never block (the
+  garbage collector can run them on a thread that already holds the pdfium lock): if the lock is busy the pdfium document is parked
+  and the next rasterizer call closes it under the lock, so a parked document stays open (memory only) until then. The bitmap of a
+  render is destroyed under the lock as well. Limit: a leaked session inside a reference cycle is collected with pypdfium2's own
+  finalizer running first, which closes the document on the collecting thread, outside the lock (a data race inside pdfium if another
+  thread is rendering at that moment; a caller contract violation, not defended).
+- **Lock limits.** An asynchronous exception (`KeyboardInterrupt`, `MemoryError`) landing between a foreground call's counter increment
+  and its `finally` can leave the counter raised; background calls then wait `_BG_WAIT_CAP` (0.5 s) per call instead of being
+  served at once - delayed, never starved. On Windows a background holder runs at below-normal priority, so a holder preempted by
+  other work can delay a foreground waiter beyond one render (priority inversion).
 
 ## Licensing note - rasterizer
 
@@ -111,7 +112,7 @@ Rasterizing uses **pypdfium2** (BSD-3-Clause / Apache-2.0; the wheel bundles the
 permissive third-party licences, listed in the wheel's `dist-info/licenses/`). PyMuPDF/MuPDF (AGPL-3.0 / Artifex
 commercial) is **not a dependency** of the library; it is only the optional parity oracle of the tests
 (`pip install .[oracle]` = PyMuPDF + numpy). Without PyMuPDF / numpy the tests that need them are **skipped** (they
-report `SKIPPED`, never `ERROR`; the parity modules at collection, the numpy-scalar checks per test); the pdfium, pdfinfo, cpu, strict-mode and standalone tests run regardless. `python -W error -m pytest` is green. Measured parity with PyMuPDF: `docs/pdfium-spike.md` in the main repository.
+report `SKIPPED`, never `ERROR`; the parity modules at collection, the numpy-scalar checks per test); the pdfium, pdfinfo, cpu, strict-mode and standalone tests run regardless. `python -W error -m pytest` is green. Measured parity with PyMuPDF: the pdfium spike notes (not part of this repository).
 
 ## License
 
