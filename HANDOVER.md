@@ -23,7 +23,7 @@ Also run once with `py -3.12` (lowest supported Python; CI covers it).
 
 ## Open decisions (owner)
 - `LICENSE` and README point to `LICENSE_COMMERCIAL.md`, which lives in the main DigitalerUnterlagenOrdner repo, not here (the reference ships in the sdist and wheel).
-- Release: the README install line names tag `v0.2.0`, which does not exist yet (only `v0.1.0`). Tag after the Windows checks pass.
+- Release: `v0.2.0` tagged on 2026-12-04 (owner approval). The manual Windows checks above are not recorded here as done.
 - `pyproject.toml` has no `authors`/`maintainers`.
 
 ## Decisions taken (keep unless you disagree)
