@@ -74,10 +74,10 @@ def test_child_can_open_a_pdf_while_a_parent_thread_held_the_pdfium_lock():
     held, done = threading.Event(), threading.Event()
 
     def worker():
-        raster.PDFIUM_LOCK.acquire(True)
+        raster._LOCK.acquire()
         held.set()
         done.wait(30)
-        raster.PDFIUM_LOCK.release()
+        raster._LOCK.release()
 
     t = threading.Thread(target=worker, daemon=True)
     t.start()
@@ -95,12 +95,12 @@ def test_child_can_open_a_pdf_while_a_parent_thread_held_the_pdfium_lock():
 
 
 def test_child_does_not_block_on_a_lock_the_parent_held_at_fork():
-    """The inner condition lock / UserUnit cache lock / sampler lock may be held by a thread that does not exist in
+    """The pdfium lock / counter lock / UserUnit cache lock / sampler lock may be held by a thread that does not exist in
     the child; all of them are re-created."""
     held, done = threading.Event(), threading.Event()
 
     def holder():
-        with raster.PDFIUM_LOCK._cv, raster._UU_LOCK, cpu.default_sampler._lock:
+        with raster._LOCK, raster._fg_mu, raster._UU_LOCK, cpu.default_sampler._lock:
             held.set()
             done.wait(30)
 
@@ -109,8 +109,8 @@ def test_child_does_not_block_on_a_lock_the_parent_held_at_fork():
     assert held.wait(5)
     try:
         def child():
-            raster.PDFIUM_LOCK.foreground_enter()
-            raster.PDFIUM_LOCK.foreground_leave()
+            with raster._pdfium_call(False):
+                pass
             raster._user_units(b"%PDF-1.4 UserUnit")
             cpu.default_sampler._reader = lambda: (1, 2, 3)  # the Linux reader returns before taking the lock
             cpu.default_sampler.load()
@@ -123,34 +123,36 @@ def test_child_does_not_block_on_a_lock_the_parent_held_at_fork():
 
 def test_parent_state_is_untouched_by_the_fork_handlers():
     """The reset runs in the CHILD only: the parent's lock, pool and counters are exactly as before the fork."""
-    raster.PDFIUM_LOCK.foreground_enter()
+    with raster._fg_mu:
+        raster._fg += 1
     try:
-        before = (raster.PDFIUM_LOCK, raster.PDFIUM_LOCK._fg_waiting, C._compress_pool, C._compress_pool_lock)
+        before = (raster._LOCK, raster._fg_mu, raster._fg, C._compress_pool, C._compress_pool_lock)
         assert _run_in_child(lambda: None) == 0
-        after = (raster.PDFIUM_LOCK, raster.PDFIUM_LOCK._fg_waiting, C._compress_pool, C._compress_pool_lock)
-        assert after == before and raster.PDFIUM_LOCK._fg_waiting == 1
+        after = (raster._LOCK, raster._fg_mu, raster._fg, C._compress_pool, C._compress_pool_lock)
+        assert after == before and raster._fg == 1
     finally:
-        raster.PDFIUM_LOCK.foreground_leave()
+        raster._unregister_fg()
 
 
-def test_a_session_inherited_by_the_child_cannot_corrupt_the_reset_counters():
-    """A foreground session opened in the parent and closed/finalised in the child must not drive the child's
-    freshly reset foreground counter negative (it would let background work overtake interactive pages)."""
+def test_the_child_starts_with_a_fresh_counter_and_no_parked_documents():
+    """A foreground call of another parent thread (counted) and a parked document do not exist in the child: the
+    counter restarts at zero (background work is not held back), the parked list is empty."""
     data = make_pdf(pages=1)
-    s = raster.open_pdf(data, background=False)
+    with raster._fg_mu:
+        raster._fg += 1
+    raster._DEFERRED.append(object())
     try:
         def child():
-            s.close()
-            assert raster.PDFIUM_LOCK._fg_waiting == 0, raster.PDFIUM_LOCK._fg_waiting
+            assert raster._fg == 0 and not raster._DEFERRED
             with raster.open_pdf(data, background=False) as t:
-                assert raster.PDFIUM_LOCK._fg_waiting == 1
-            assert raster.PDFIUM_LOCK._fg_waiting == 0
+                assert raster._fg == 0  # registered per call, not per session
+            assert raster._fg == 0
 
         assert _run_in_child(child) == 0
-        assert raster.PDFIUM_LOCK._fg_waiting == 1
+        assert raster._fg == 1 and len(raster._DEFERRED) == 1
     finally:
-        s.close()
-    assert raster.PDFIUM_LOCK._fg_waiting == 0
+        raster._unregister_fg()
+        raster._DEFERRED.clear()
 
 
 def test_multiprocessing_fork_context_after_a_parent_compression(monkeypatch):

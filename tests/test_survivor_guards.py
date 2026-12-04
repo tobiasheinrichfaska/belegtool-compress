@@ -192,33 +192,15 @@ def test_workers_for_ram_default_uses_the_available_ram(monkeypatch):
 
 # --- raster ------------------------------------------------------------------------------------
 
-def test_foreground_leave_wakes_a_waiting_background_acquirer():
-    lock = raster.PriorityLock()
-    lock.foreground_enter()
-    done = threading.Event()
-
-    def bg():
-        lock.acquire(True)
-        lock.release()
-        done.set()
-
-    t = threading.Thread(target=bg, daemon=True)
-    t.start()
-    assert not done.wait(0.3)                        # held back while a foreground session is registered
-    lock.foreground_leave()
-    assert done.wait(5), "background acquirer was not woken by foreground_leave"
-    t.join(5)
-
-
-def test_a_leaked_foreground_session_is_released_by_garbage_collection():
+def test_a_leaked_session_does_not_starve_background_work():
     s = raster.open_pdf(_pdf(1, (50, 50)), background=False)
     del s
     gc.collect()
     done = threading.Event()
 
     def bg():
-        raster.PDFIUM_LOCK.acquire(True)
-        raster.PDFIUM_LOCK.release()
+        with raster._pdfium_call(True):
+            pass
         done.set()
 
     threading.Thread(target=bg, daemon=True).start()

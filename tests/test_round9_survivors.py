@@ -154,7 +154,7 @@ def test_generic_flate_fallback_stream_is_really_compressed():
 
 def test_page_size_closes_its_pdfium_page_explicitly_under_the_lock():
     """Kills: dropping ``page.close()`` in ``Session.page_size``. Without it the page is closed whenever the GC
-    finalizer runs - outside ``PDFIUM_LOCK``, which pdfium (not thread safe) forbids - and may leak until then."""
+    finalizer runs - outside ``_LOCK``, which pdfium (not thread safe) forbids - and may leak until then."""
     events = []
 
     class PageSpy:
@@ -165,7 +165,7 @@ def test_page_size_closes_its_pdfium_page_explicitly_under_the_lock():
             return self._page.get_size()
 
         def close(self):
-            events.append(("close", raster.PDFIUM_LOCK._busy))
+            events.append(("close", raster._LOCK.locked()))
             self._page.close()
 
     class PdfSpy:
