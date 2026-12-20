@@ -121,8 +121,15 @@ def set_current_thread_below_normal() -> None:
         return
     try:
         import ctypes
-        handle = ctypes.windll.kernel32.GetCurrentThread()  # pseudo-handle, no close
-        ctypes.windll.kernel32.SetThreadPriority(handle, _THREAD_PRIORITY_BELOW_NORMAL)
+        from ctypes import wintypes
+        k32 = ctypes.windll.kernel32
+        # Declare the signatures: undeclared, the 64-bit pseudo-handle is truncated to a C int and the call fails.
+        k32.GetCurrentThread.argtypes = []
+        k32.GetCurrentThread.restype = wintypes.HANDLE
+        k32.SetThreadPriority.argtypes = [wintypes.HANDLE, ctypes.c_int]
+        k32.SetThreadPriority.restype = wintypes.BOOL
+        handle = k32.GetCurrentThread()  # pseudo-handle, no close
+        k32.SetThreadPriority(handle, _THREAD_PRIORITY_BELOW_NORMAL)
     except Exception:
         pass
 

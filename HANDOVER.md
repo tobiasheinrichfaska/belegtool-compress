@@ -1,6 +1,19 @@
 # Handover to the Windows PC
 
-State: `main` @ `0283a4e` (audit rounds 1-15 done, 513 tests green on Linux, Python 3.13). All work is pushed.
+State (2026-12-20): `v0.2.0` (`bb75deb`) is released; DigitalerUnterlagenOrdner's `requirements.txt` pins that commit.
+
+## Owner decisions of 2026-11-29 (recorded on `docs/windows-handover`)
+- PR #1 is the base: done (merged, then #2-#7). Python >=3.12: done (`pyproject.toml`, CI 3.12-3.14).
+- "Port the `main`-only items, each with its test": **only partly in `v0.2.0`.**
+  - Missing: `max_pages` / `PageLimitExceeded` (no page limit at all), explicit `user_units` (a small cache is used instead).
+  - Thread priority signatures were lost, so pool threads were not lowered on Windows (`v0.1.0` and `v0.2.0`).
+    Fixed after `v0.2.0` with a real-Win32 test (`tests/test_windows_real.py`); not released yet.
+  - The other `ctypes` calls pass no handles and work without declared signatures.
+
+## Still open
+- Owner: port `max_pages` or drop it; when to release the thread priority fix and bump the pin.
+- No `test` branch, no `CLAUDE.md`, no `manual_tests/`.
+- Not verified: RDP detection in a real remote session, a real-world scanned PDF.
 
 ## Set up
 ```
@@ -23,14 +36,13 @@ Also run once with `py -3.12` (lowest supported Python; CI covers it).
 
 ## Open decisions (owner)
 - `LICENSE` and README point to `LICENSE_COMMERCIAL.md`, which lives in the main DigitalerUnterlagenOrdner repo, not here (the reference ships in the sdist and wheel).
-- Release: `v0.2.0` tagged on 2026-12-04 (owner approval). The manual Windows checks above are not recorded here as done.
+- The Windows checks above were run on 2026-11-29 on the states before the merge (see `docs/windows-handover`).
 - `pyproject.toml` has no `authors`/`maintainers`.
 
 ## Decisions taken (keep unless you disagree)
-- `max_pages` default 500 (`DEFAULT_MAX_PAGES`), overridable via `CompressionConfig`/argument; `None` = unlimited.
 - `compress_all_methods(config=None)` means `DEFAULT_CONFIG`.
 - An absurd `/UserUnit` (beyond the box bound) is ignored; the per-page unit list is dropped when pikepdf and pdfium disagree on the page count.
-- Background compression is deliberately starved while a foreground raster session is open in another thread.
+- Foreground priority is held per rasterizer call, not per open session (R13, PR #6).
 - Without PyMuPDF the tests that need `fitz` are skipped; `pip install -e .[dev]` runs everything.
 
 ## Known, accepted
