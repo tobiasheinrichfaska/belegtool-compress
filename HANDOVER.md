@@ -1,13 +1,13 @@
 # Handover to the Windows PC
 
-State (2026-12-20): `v0.2.0` (`bb75deb`) is released; DigitalerUnterlagenOrdner's `requirements.txt` pins that commit.
+State (2026-12-21): `v0.2.1` is released (adds the Windows thread priority fix to `v0.2.0`, `bb75deb`); DigitalerUnterlagenOrdner pins it.
 
 ## Owner decisions of 2026-11-29 (recorded on `docs/windows-handover`)
 - PR #1 is the base: done (merged, then #2-#7). Python >=3.12: done (`pyproject.toml`, CI 3.12-3.14).
 - "Port the `main`-only items, each with its test": **only partly in `v0.2.0`.**
   - Missing: `max_pages` / `PageLimitExceeded` (no page limit at all), explicit `user_units` (a small cache is used instead).
   - Thread priority signatures were lost, so pool threads were not lowered on Windows (`v0.1.0` and `v0.2.0`).
-    Fixed after `v0.2.0` with a real-Win32 test (`tests/test_windows_real.py`); not released yet.
+    Fixed in `v0.2.1` with a real-Win32 test (`tests/test_windows_real.py`).
   - The other `ctypes` calls pass no handles and work without declared signatures.
 
 ## Still open

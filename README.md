@@ -81,8 +81,8 @@ An unknown `BELEG_RASTER` backend falls back to pdfium and logs a warning once p
 
 ```
 pip install .                      # from this directory
-# pinned to the 0.2.0 release:
-pip install "belegtool-compress @ git+https://github.com/tobiasheinrichfaska/belegtool-compress.git@v0.2.0"
+# pinned to the 0.2.1 release:
+pip install "belegtool-compress @ git+https://github.com/tobiasheinrichfaska/belegtool-compress.git@v0.2.1"
 pip install -e .[dev] && pytest    # development (dev pulls PyMuPDF, see below)
 ```
 

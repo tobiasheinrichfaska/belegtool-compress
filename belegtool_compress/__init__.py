@@ -23,7 +23,7 @@ from belegtool_compress.compress import (  # noqa: F401
     reencode_pdf_structure,
 )
 
-__version__ = "0.2.0"
+__version__ = "0.2.1"
 
 __all__ = [
     "compress_all_methods", "compress_pdf_bytes", "CandidateSet", "CompressionConfig", "DEFAULT_CONFIG",
